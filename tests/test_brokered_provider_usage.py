@@ -237,16 +237,19 @@ class XaiBrokerMigrationTests(unittest.TestCase):
         self.assertIn("refused by policy", row["unavailable_reason"])
         self.assertEqual(len(calls), 1)
 
-    def test_pre_broker_core_reports_upgrade_and_never_reads_a_raw_token(self):
+    def test_pre_broker_core_reports_upgrade_with_compatibility_disabled(self):
         with mock.patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                         side_effect=AssertionError("raw runtime must not be read")), \
+                mock.patch("hermes_cli.auth_xai.resolve_xai_oauth_runtime_credentials",
+                           side_effect=AssertionError("disabled compatibility must not resolve a token")) as resolver, \
                 mock.patch("hermes_cli.plugin_provider_requests.credentialed_provider_request",
                            side_effect=ValueError(
                                "No signed-in requests for provider 'xai-oauth' (supported: openai-codex)")):
             row = backend._fetch_xai()
         self.assertFalse(row["available"])
         self.assertIn("does not broker xAI", row["unavailable_reason"])
-        self.assertIn("never reads the raw OAuth token", row["unavailable_reason"])
+        self.assertIn("Compatibility mode is off", row["unavailable_reason"])
+        resolver.assert_not_called()
 
     def test_legacy_helper_signature_reports_upgrade_without_bytes_argument(self):
         calls = []

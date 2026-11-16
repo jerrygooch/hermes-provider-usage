@@ -71,7 +71,10 @@ class CompatModeTest(unittest.TestCase):
     def test_disabled_mode_explains_the_upgrade_instead_of_reading_a_token(self):
         with self.assertRaises(self.api._XaiBrokerUnavailable) as caught:
             self.api._xai_without_broker("GET", "https://cli-chat-proxy.grok.com/v1/billing")
-        self.assertIn("compatibility mode is off", str(caught.exception).lower())
+        reason = str(caught.exception)
+        self.assertIn("compatibility mode is off", reason.lower())
+        self.assertIn("the plugin receives the OAuth access token from Hermes's locked resolver", reason)
+        self.assertIn("sends it only to xAI's billing hosts for that request", reason)
 
     def test_it_refuses_a_host_outside_xai(self):
         with self.assertRaises(self.api._XaiAuthFailure):

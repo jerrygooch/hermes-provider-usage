@@ -1510,7 +1510,8 @@ _GROK_UPGRADE_REASON = (
     "Grok subscription credits need a Hermes build that brokers xAI sign-in through "
     "credentialed_provider_request. This build does not broker xAI. Compatibility mode is off: "
     "set provider_usage.compat_oauth_reads (or HERMES_PROVIDER_USAGE_COMPAT_OAUTH=1) to read "
-    "through Hermes's own locked sign-in path instead. The plugin never reads the raw OAuth token. "
+    "through Hermes's own locked sign-in path instead. When enabled, the plugin receives the OAuth "
+    "access token from Hermes's locked resolver and sends it only to xAI's billing hosts for that request. "
     "Manage the Grok plan at https://grok.com/dashboard."
 )
 
@@ -1623,7 +1624,7 @@ def _credentialed_xai_request(
     content: Optional[bytes] = None,
     timeout: float = 15.0,
 ) -> Any:
-    """Call Hermes's broker; the subscription token never enters this process's plugin code."""
+    """Use Hermes's token-holding broker, or the opt-in resolver-based compatibility path."""
     try:
         from hermes_cli.plugin_provider_requests import ProviderNotSignedIn, credentialed_provider_request
     except ImportError:
