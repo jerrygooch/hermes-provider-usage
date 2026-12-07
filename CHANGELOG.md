@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1 — remove the Next request card
+
+The status-bar popover and full page show the provider’s own meters, balances and reset times without repeating them as routing advice. The searchable provider inventory is unchanged.
+
 ## 0.11.0 — provider coverage and next-request guidance
 
 The overview now separates providers Hermes supports from providers with usage meters. On Hermes v0.23.6 it lists 51 provider IDs, seven with scheduled quota or balance reads. Search the inventory without connecting an account.

@@ -1,4 +1,6 @@
-# Usage-plugin comparison and next-request decision
+# 0.11.0 design review (historical)
+
+The Next request card described below was removed in 0.11.1. The coverage inventory remains.
 
 Sample-data component harness only. No account was called, and no credential was read. Navigation (sidebar glyph, palette, pinned View all) was left as it is in this tree so it does not contradict the uncommitted navigation refresh in `provider-usage-desktop-refresh`.
 

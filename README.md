@@ -8,19 +8,13 @@ The plugin reports the **shared account resource** behind a provider. It does no
 
 ## Look at it
 
-These images are **sample data rendered in a browser component harness** from the plugin's real components and SDK primitives with the built-in Nous dark theme. They are **not screenshots of the packaged Electron app**, and no real account values appear. The two frames below are from this tree's 0.11.0 components. See `harness/` for the reproducible capture.
-
-The next-request card is at the top of the Provider Usage page. Open that page from the status-bar chip (**View all providers**), the sidebar **Provider Usage** entry, or the command palette. This frame does not include the chip or the sidebar.
-
-![Next request card on the Provider Usage page (sample data)](assets/provider-usage-next-request.png)
-
-The card says **Tight** and **Low room on Codex**. The 5-hour window reports 8% left and a sample reset time. Claude's matching 5-hour window is context only, at 70% left. DeepSeek and OpenRouter are named as not compared, because a dollar balance and a percent window are different products. The card says this plugin does not route requests.
+These images are **sample data rendered in a browser component harness** from the plugin's real components and SDK primitives with the built-in Nous dark theme. They are **not screenshots of the packaged Electron app**, and no real account values appear. See `harness/` for the component capture setup.
 
 ![Official coverage search, the host inventory, and sample balances (sample data)](assets/provider-usage-official-coverage.png)
 
-Official coverage is on the same page, under the next-request card. This frame shows the search field with no query typed, so both lists are open: **7 quota reads** and **44 inventory only** (51 official ids). The summary says the registry list was not probed. Under the list, the same sample page shows Codex extra usage **$4.00**, DeepSeek **$18.40**, and OpenRouter **$12.50**. Those amounts are synthetic sample balances, not a live account. **Check reset credits** is visible and was not used.
+Open **View all providers** from the chip to search the official coverage list. This frame shows the search field with no query typed, so both lists are open: **7 quota reads** and **44 inventory only** (51 official ids). The summary says the registry list was not probed. Under the list, the same sample page shows Codex extra usage **$4.00**, DeepSeek **$18.40**, and OpenRouter **$12.50**. Those amounts are synthetic sample balances, not a live account. **Check reset credits** is visible and was not used.
 
-Earlier gallery shots are still useful. They do not show this decision card or the coverage search.
+Earlier gallery shots show the overview and status-bar popover:
 
 ![Provider Usage full page (sample data)](assets/hackathon/screenshots/04-overview-multi-provider.png)
 
