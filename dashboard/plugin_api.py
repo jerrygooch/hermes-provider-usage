@@ -1848,30 +1848,18 @@ def _fetch_xai() -> dict[str, Any]:
 
 
 def _fetch_nous() -> dict[str, Any]:
-    # Enhanced core exposes a Nous read-only fetcher. Stock 0.23.1 exposes the
-    # same account-usage builder (``build_nous_credits_snapshot``) without a
-    # ``fetch_account_usage`` entry; its portal helper is core-owned and the
-    # plugin never sees a token. Both routes return the same non-secret snapshot.
+    """Nous through the public usage dispatcher only.
+
+    ``fetch_account_usage`` uses a core fetcher when one is registered, then
+    the bundled profile's ``fetch_account_usage`` hook. The released Nous
+    profile does not override that hook. A host with neither returns no
+    snapshot, and the row stays unavailable. No private portal helper is
+    called, and no reader name is guessed.
+    """
     snapshot = _core_usage("nous")
-    if snapshot is None:
-        snapshot = _stock_nous_snapshot()
     if snapshot is None:
         return _provider_unavailable("nous")
     return _serialize_snapshot(snapshot)
-
-
-def _stock_nous_snapshot() -> Any:
-    """Stock-compatible Nous snapshot through core's own builder, or None."""
-    builder = _core_helper("build_nous_credits_snapshot")
-    portal = _core_helper("_fetch_portal_account")
-    if builder is None or portal is None:
-        return None
-    try:
-        account_info = portal(10.0)
-        return builder(account_info)
-    except Exception:
-        log.debug("Nous stock portal snapshot unavailable", exc_info=True)
-        return None
 
 
 def _pretty_tokens(value: int) -> str:
@@ -4664,7 +4652,7 @@ def _inventory() -> list[dict[str, Any]]:
             "label": label,
             "configured": True,
             "supported": provider in _SUPPORTED,
-            "capability": "usage" if provider in {"openai-codex", "anthropic", "xai-oauth", "opencode-go", "ollama-cloud"} else ("balance" if provider in {"openrouter", "deepseek", "nous", "opencode-zen"} else "unsupported"),
+            "capability": _QUOTA_CAPABILITY.get(provider, "unsupported"),
         })
     return rows
 
@@ -5281,6 +5269,282 @@ def health() -> dict[str, Any]:
     return {"ok": True, "plugin": "jg-provider-usage", "version": _PLUGIN_VERSION}
 
 
+# Readers implemented in this module. Overview only fetches _SUPPORTED;
+# a reader that is not scheduled is inventory, not a live quota probe.
+_IMPLEMENTED_READERS = frozenset({
+    "openai-codex", "openrouter", "deepseek", "xai-oauth", "nous", "anthropic",
+    "opencode-go", "opencode-zen", "ollama-cloud", "novita", "arcee", "fireworks",
+    "deepinfra",
+})
+_QUOTA_CAPABILITY = {
+    "openai-codex": "usage",
+    "anthropic": "usage",
+    "xai-oauth": "usage",
+    "opencode-go": "usage",
+    "ollama-cloud": "usage",
+    "arcee": "usage",
+    "openrouter": "balance",
+    "deepseek": "balance",
+    "nous": "balance",
+    "opencode-zen": "balance",
+    "novita": "balance",
+    "fireworks": "balance",
+    "deepinfra": "balance",
+}
+
+
+def _registry_row_identity(row: Any) -> Optional[tuple[str, str, str]]:
+    """(id, name, auth_type) from a static registry row. No credential fields."""
+    if isinstance(row, tuple) and row:
+        ident = str(row[0] or "").strip()
+        name = str(row[1] or ident).strip() if len(row) > 1 else ident
+        auth_type = str(row[5]) if len(row) > 5 and isinstance(row[5], str) else "api_key"
+        return (ident, name, auth_type) if ident else None
+    ident = str(getattr(row, "id", "") or "").strip()
+    if not ident:
+        return None
+    name = str(getattr(row, "name", "") or ident).strip()
+    auth_type = str(getattr(row, "auth_type", "") or "api_key")
+    return ident, name, auth_type
+
+
+def _official_registry_rows() -> list[tuple[str, str, str]]:
+    """Builtin official registry, in registry order.
+
+    Reads hermes_cli.auth._REGISTRY_ROWS only. PROVIDER_REGISTRY is not
+    touched: its first read syncs plugin mirrors and reads config. No secret,
+    pool, or account endpoint is consulted.
+    """
+    from hermes_cli.auth import _REGISTRY_ROWS
+
+    rows: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    for raw in _REGISTRY_ROWS:
+        identity = _registry_row_identity(raw)
+        if identity is None or identity[0] in seen:
+            continue
+        seen.add(identity[0])
+        rows.append(identity)
+    return rows
+
+
+def _core_usage_fetcher_ids() -> list[str]:
+    """Built-in fetch_account_usage slugs. The dict is data; nothing is called."""
+    try:
+        from agent.account_usage import _USAGE_FETCHERS
+    except Exception:
+        return []
+    return sorted(str(key) for key in _USAGE_FETCHERS)
+
+
+# Plugin-owned meters that read a fixed usage or balance endpoint themselves.
+# They are not core fetchers and not profile hooks. OpenCode Zen's scheduled
+# read only checks /models, so it is not a meter. Nous has neither a core
+# fetcher nor a released profile hook, so scheduling it is not a meter either.
+_DIRECT_SCHEDULED_METERS = frozenset({"deepseek", "ollama-cloud", "xai-oauth"})
+_ACCESS_CHECK_ONLY = frozenset({"opencode-zen"})
+_BUNDLED_CATALOG_CACHE: Optional[list[dict[str, Any]]] = None
+
+
+def _bundle_dir(profile: Any) -> str:
+    """Plugin directory that registered *profile* during bundled_profiles()."""
+    module_name = type(profile).__module__.split(".", 1)[0]
+    module = sys.modules.get(module_name)
+    path = getattr(module, "__file__", None)
+    if not path:
+        return ""
+    return Path(path).parent.name
+
+
+def _bundled_profile_records() -> list[dict[str, Any]]:
+    """Released bundled profiles, one per canonical name.
+
+    ``providers.bundled_profiles`` executes each shipped plugin into a private
+    module and collects registrations. It does not read config, does not touch
+    PROVIDER_REGISTRY, and does not call a usage hook. Aliases stay aliases.
+    """
+    global _BUNDLED_CATALOG_CACHE
+    if _BUNDLED_CATALOG_CACHE is not None:
+        return _BUNDLED_CATALOG_CACHE
+    from providers import bundled_profiles
+    from providers.base import ProviderProfile
+
+    records: list[dict[str, Any]] = []
+    for profile in bundled_profiles():
+        display = str(getattr(profile, "display_name", "") or "").strip()
+        records.append({
+            "id": str(profile.name),
+            "name": display,
+            "auth_type": str(getattr(profile, "auth_type", "") or "api_key"),
+            "aliases": tuple(str(alias) for alias in (getattr(profile, "aliases", ()) or ()) if str(alias)),
+            "hidden": bool(getattr(profile, "hidden", False)),
+            "bundle": _bundle_dir(profile),
+            "usage_hook": type(profile).fetch_account_usage is not ProviderProfile.fetch_account_usage,
+        })
+    _BUNDLED_CATALOG_CACHE = records
+    return records
+
+
+def _coverage_entry(
+    *,
+    ident: str,
+    name: str,
+    auth_type: str,
+    aliases: tuple[str, ...],
+    bundle: str,
+    source: str,
+    hidden: bool,
+    lane: str,
+    core_set: set[str],
+    hook_ids: set[str],
+) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": ident,
+        "name": name or ident,
+        "auth_type": auth_type or "api_key",
+        "aliases": list(aliases),
+        "bundle": bundle or None,
+        "source": source,
+        "hidden": hidden,
+        "lane": lane,
+        "usage_hook": ident in hook_ids,
+        "core_fetcher": ident in core_set,
+        "plugin_scheduled": ident in _SUPPORTED,
+    }
+    if lane == "scheduled_meter":
+        entry["capability"] = _QUOTA_CAPABILITY.get(ident, "usage" if ident in core_set or ident in hook_ids else "unsupported")
+        if ident == "xai-oauth":
+            entry["host_brokered"] = True
+    elif ident in _IMPLEMENTED_READERS and ident not in _SUPPORTED:
+        entry["reader"] = "unscheduled"
+    elif ident in _SUPPORTED:
+        if ident == "nous":
+            entry["unsupported_reason"] = "no_core_fetcher_no_profile_hook"
+        elif ident in _ACCESS_CHECK_ONLY:
+            entry["unsupported_reason"] = "access_check_not_a_meter"
+    return entry
+
+
+def _official_coverage() -> dict[str, Any]:
+    """Official providers: scheduled meters, supported hooks, inventory only.
+
+    Canonical ids are the static auth rows plus every released bundled
+    profile. Aliases are not extra providers. A multi-provider plugin
+    directory keeps every name it registers, including a hidden one.
+    A scheduled meter is a refresh this plugin actually runs that has a real
+    read: a core usage fetcher, a bundled profile usage hook, or a plugin
+    meter with its own endpoint. Building this report does not read a secret,
+    open the credential pool, or call an account endpoint.
+    """
+    empty = {
+        "ok": False,
+        "probed": False,
+        "inventory_count": 0,
+        "quota_count": 0,
+        "scheduled_meter_count": 0,
+        "supported_hook_count": 0,
+        "inventory_only_count": 0,
+        "quota": [],
+        "inventory_only": [],
+    }
+    try:
+        registry = _official_registry_rows()
+        profiles = _bundled_profile_records()
+    except Exception as exc:
+        return {**empty, "reason": type(exc).__name__}
+    core_fetchers = _core_usage_fetcher_ids()
+    core_set = set(core_fetchers)
+    by_profile = {record["id"]: record for record in profiles}
+    hook_ids = {record["id"] for record in profiles if record["usage_hook"]}
+    seen: set[str] = set()
+    ordered: list[tuple[str, str, str, tuple[str, ...], str, str, bool]] = []
+    for ident, name, auth_type in registry:
+        profile = by_profile.get(ident)
+        if profile is not None:
+            display = profile["name"] or name
+            ordered.append((
+                ident, display, auth_type or profile["auth_type"], profile["aliases"],
+                profile["bundle"], "registry+profile", profile["hidden"],
+            ))
+        else:
+            ordered.append((ident, name, auth_type, (), "", "registry", False))
+        seen.add(ident)
+    for record in profiles:
+        if record["id"] in seen:
+            continue
+        ordered.append((
+            record["id"], record["name"] or record["id"], record["auth_type"], record["aliases"],
+            record["bundle"], "profile", record["hidden"],
+        ))
+        seen.add(record["id"])
+
+    def is_scheduled_meter(ident: str) -> bool:
+        if ident not in _SUPPORTED:
+            return False
+        return ident in core_set or ident in hook_ids or ident in _DIRECT_SCHEDULED_METERS
+
+    inventory: list[dict[str, Any]] = []
+    for ident, name, auth_type, aliases, bundle, source, hidden in ordered:
+        if is_scheduled_meter(ident):
+            lane = "scheduled_meter"
+        elif ident in hook_ids:
+            lane = "supported_hook"
+        else:
+            lane = "inventory"
+        inventory.append(_coverage_entry(
+            ident=ident, name=name, auth_type=auth_type, aliases=aliases, bundle=bundle,
+            source=source, hidden=hidden, lane=lane, core_set=core_set, hook_ids=hook_ids,
+        ))
+    scheduled = [row for row in inventory if row["lane"] == "scheduled_meter"]
+    hook_only = [row for row in inventory if row["lane"] == "supported_hook"]
+    inventory_only = [row for row in inventory if row["lane"] == "inventory"]
+    supported_hooks = [row for row in inventory if row["usage_hook"]]
+    aliases = {
+        alias: row["id"]
+        for row in inventory
+        for alias in row["aliases"]
+        if alias != row["id"]
+    }
+    bundles: list[dict[str, Any]] = []
+    bundle_index: dict[str, dict[str, Any]] = {}
+    for row in inventory:
+        bundle = row.get("bundle")
+        if not bundle:
+            continue
+        entry = bundle_index.get(bundle)
+        if entry is None:
+            entry = {"id": bundle, "providers": []}
+            bundle_index[bundle] = entry
+            bundles.append(entry)
+        entry["providers"].append(row["id"])
+    multi = [entry for entry in bundles if len(entry["providers"]) > 1]
+    return {
+        "ok": True,
+        "probed": False,
+        "sources": ["hermes_cli.auth._REGISTRY_ROWS", "providers.bundled_profiles"],
+        "inventory_count": len(inventory),
+        "scheduled_meter_count": len(scheduled),
+        "supported_hook_count": len(supported_hooks),
+        "supported_hook_only_count": len(hook_only),
+        "inventory_only_count": len(inventory_only),
+        # Existing pane reads quota / inventory_only. Quota is the scheduled
+        # meter list, not every id the refresh loop names.
+        "quota_count": len(scheduled),
+        "quota": scheduled,
+        "scheduled_meters": scheduled,
+        "supported_hooks": supported_hooks,
+        "inventory_only": inventory_only,
+        "inventory": inventory,
+        "aliases": aliases,
+        "bundles": bundles,
+        "multi_provider_bundles": multi,
+        "core_usage_fetchers": core_fetchers,
+        "profile_ids_outside_registry": [row["id"] for row in inventory if row["source"] == "profile"],
+        "registry_ids_without_profile": [row["id"] for row in inventory if row["source"] == "registry"],
+        "unscheduled_readers": sorted(_IMPLEMENTED_READERS - _SUPPORTED),
+    }
+
+
 @router.get("/diagnostics")
 def diagnostics(provider: str = "") -> dict[str, Any]:
     """What the last refresh actually did.
@@ -5311,6 +5575,7 @@ def diagnostics(provider: str = "") -> dict[str, Any]:
         "last_overview": copy.deepcopy(_LAST_OVERVIEW) or None,
         "credentials": credentials,
         "core_broker": _core_broker_capability(),
+        "official_coverage": _official_coverage(),
         "report_url": _report_url(provider),
     }
 
@@ -5850,4 +6115,5 @@ def _overview_scoped(body: dict[str, Any], profile: Optional[str]) -> dict[str, 
         "providers": providers,
         "connections": _connection_cards(),
         "catalog": _definition_catalog(loaded, rows=rows, prepared=prepared, profile=profile),
+        "official_coverage": _official_coverage(),
     }

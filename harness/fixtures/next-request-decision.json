@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "fetched_at": "2026-09-07T12:00:00Z",
+  "active": { "provider": "openai-codex", "model": "gpt-5.6" },
+  "default_provider": "openai-codex",
+  "providers": [
+    {
+      "id": "openai-codex",
+      "label": "OpenAI Codex",
+      "available": true,
+      "plan": "Plus",
+      "capability": "usage",
+      "limits": [
+        {
+          "id": "default",
+          "label": "Codex Plus",
+          "windows": [
+            { "label": "5-hour", "remaining_percent": 8, "reset_at": "2026-09-07T16:30:00Z" },
+            { "label": "Weekly", "remaining_percent": 40, "reset_at": "2026-09-11T00:00:00Z" }
+          ]
+        }
+      ],
+      "balances": [
+        { "label": "Extra usage", "amount": 4, "currency": "USD" }
+      ],
+      "details": []
+    },
+    {
+      "id": "anthropic",
+      "label": "Anthropic / Claude",
+      "available": true,
+      "plan": "Pro",
+      "capability": "subscription",
+      "limits": [
+        {
+          "id": "default",
+          "label": "Pro",
+          "windows": [
+            { "label": "5-hour window", "remaining_percent": 70, "reset_at": "2026-09-07T17:00:00Z" }
+          ]
+        }
+      ],
+      "balances": [],
+      "details": []
+    },
+    {
+      "id": "deepseek",
+      "label": "DeepSeek",
+      "available": true,
+      "plan": "API credits",
+      "capability": "balance",
+      "limits": [],
+      "balances": [
+        { "label": "API balance", "amount": 18.4, "currency": "USD", "granted": 20, "used": 1.6 }
+      ],
+      "details": []
+    }
+  ],
+  "official_coverage": {
+    "ok": true,
+    "probed": false,
+    "quota_count": 2,
+    "inventory_only_count": 1,
+    "quota": [
+      { "id": "openai-codex", "name": "OpenAI Codex", "auth_type": "oauth", "capability": "usage", "core_fetcher": true },
+      { "id": "anthropic", "name": "Anthropic", "auth_type": "oauth", "capability": "subscription", "core_fetcher": true }
+    ],
+    "inventory_only": [
+      { "id": "bedrock", "name": "Amazon Bedrock", "auth_type": "api_key", "lane": "inventory" }
+    ]
+  }
+}

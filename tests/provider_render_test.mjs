@@ -709,6 +709,71 @@ check('explicit zero banked reset counts stay zero', zeroResetCounts,
 nocheck('explicit zero is not replaced by not reported', zeroResetCounts,
   'Banked resets: not reported saved')
 
+const decisionFixture = {
+  version: 1,
+  fetched_at: '2026-09-07T12:00:00Z',
+  account_profile: 'default',
+  active: { provider: 'openai-codex', model: 'gpt-5.6' },
+  providers: [
+    {
+      id: 'openai-codex', label: 'OpenAI Codex', available: true, plan: 'Plus',
+      limits: [{ id: 'default', label: 'Codex', windows: [{ label: '5-hour', remaining_percent: 8, reset_at: '2026-09-07T13:30:00Z' }, { label: 'Weekly', remaining_percent: 40 }] }],
+      balances: [{ label: 'Extra usage', amount: 4, currency: 'USD' }]
+    },
+    {
+      id: 'anthropic', label: 'Anthropic / Claude', available: true, plan: 'Pro',
+      limits: [{ id: 'default', label: 'Pro', windows: [{ label: '5-hour window', remaining_percent: 70 }] }],
+      balances: []
+    },
+    {
+      id: 'deepseek', label: 'DeepSeek', available: true, plan: 'API credits',
+      limits: [],
+      balances: [{ label: 'API balance', amount: 18.4, currency: 'USD' }]
+    }
+  ],
+  official_coverage: {
+    ok: true,
+    probed: false,
+    quota_count: 2,
+    inventory_only_count: 1,
+    quota: [
+      { id: 'openai-codex', name: 'OpenAI Codex', auth_type: 'oauth', capability: 'usage', core_fetcher: true },
+      { id: 'anthropic', name: 'Anthropic', auth_type: 'oauth', capability: 'subscription', core_fetcher: true }
+    ],
+    inventory_only: [
+      { id: 'bedrock', name: 'Amazon Bedrock', auth_type: 'api_key', lane: 'inventory' }
+    ]
+  }
+}
+world.model = 'gpt-5.6'
+seedProvider('default', 'openai-codex')
+queryResult = { data: decisionFixture, isLoading: false, isError: false, isFetching: false, error: null, refetch: () => {} }
+const decisionPage = renderPage()
+const decisionChip = renderChip()
+check('page decision names the tight governing window', decisionPage, 'Low room on Codex')
+check('page decision keeps the request funded', decisionPage, '8% left')
+check('page decision lists a matching window as context', decisionPage, 'Same window kind · Claude · 5-hour')
+check('page decision withholds the dollar balance by name', decisionPage, 'DeepSeek was not compared')
+check('page decision uses the portal card radius token', decisionPage, '--portal-radius-card')
+check('page decision uses the portal display face', decisionPage, '--portal-font-display')
+check('page decision names the read-only boundary', decisionPage, 'does not route requests')
+nocheck('page decision does not tell Hermes to switch to DeepSeek', decisionPage, 'switch to DeepSeek')
+nocheck('page decision does not call the withheld balance a better deal', decisionPage, 'better deal')
+nocheck('page decision does not call a balance a charge', decisionPage, 'Next request bills')
+nocheck('page decision does not claim an account cannot fund', decisionPage, 'cannot fund')
+nocheck('page decision does not promise Hermes will not switch', decisionPage, 'Hermes does not switch')
+check('page renders the official coverage inventory', decisionPage, 'Official coverage')
+check('page says the coverage list was not probed', decisionPage, 'No account was probed.')
+check('page coverage search is labeled', decisionPage, 'Search official coverage')
+check('page coverage keeps inventory rows expandable', decisionPage, 'Amazon Bedrock')
+check('chip popover carries the same decision without moving view-all', decisionChip, 'View all providers')
+check('chip popover decision is compact and present', decisionChip, 'data-next-request-decision="low"')
+nocheck('chip popover does not carry the full coverage inventory', decisionChip, 'Official coverage')
+
+queryResult = { ...queryResult, isError: true }
+const staleDecision = renderPage()
+check('stale refresh is explicit on the decision', staleDecision, 'Stale: these figures are from the last successful read')
+
 if (failures > 0) {
   throw new Error(`${failures} render assertion(s) failed`)
 }

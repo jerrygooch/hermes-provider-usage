@@ -649,6 +649,277 @@ function statusFundingSummary(row, model) {
   return compactFundingSummary(row, model)
 }
 
+// Next-request decision. Reads figures already on the overview payload.
+// A percent is this window's own report, not capacity. Only the same window
+// kind is shown beside it, as context, never as a better or larger allowance.
+// A dollar amount is a remaining balance, not the next request's charge.
+// Missing and unavailable figures stay missing. This plugin does not route.
+const LOW_HEADROOM_PERCENT = 15
+
+function knownWindows(row, model) {
+  const picked = governingWindows(row, model).windows.filter(window => round(window?.remaining_percent) != null)
+  // A spark-named model only retargets a row that actually has a spark limit.
+  // Another provider must keep its own default windows rather than disappearing.
+  if (picked.length > 0 || !isSparkModel(model)) return picked
+  return governingWindows(row, '').windows.filter(window => round(window?.remaining_percent) != null)
+}
+
+function omittedWindowCount(row, model) {
+  const limit = selectLimit(row, model)
+  const all = Array.isArray(limit?.windows) ? limit.windows : []
+  return all.filter(window => round(window?.remaining_percent) == null).length
+}
+
+function tightestKnown(windows) {
+  if (!windows.length) return null
+  return windows.reduce((best, window) => (round(window.remaining_percent) < round(best.remaining_percent) ? window : best))
+}
+
+function usableBalanceAmount(balance) {
+  const amount = finiteNumber(balance?.amount)
+  if (amount == null || amount <= 0) return null
+  return amount
+}
+
+function likeWindowFigure(row, kind) {
+  // Another account keeps its own default windows. A spark-named model must
+  // not retarget it, and a different window kind is not a comparison.
+  if (!kind) return null
+  const windows = knownWindows(row, '').filter(window => windowKind(window) === kind && round(window.remaining_percent) != null)
+  if (!windows.length) return null
+  const tight = tightestKnown(windows)
+  return { remaining: round(tight.remaining_percent), window: tight, kind }
+}
+
+function contextualWindows(others, kind) {
+  return others
+    .map(row => {
+      const figure = likeWindowFigure(row, kind)
+      if (!figure) return null
+      return {
+        id: row.id,
+        label: compactProviderLabel(row),
+        figure: `${figure.remaining}% left`,
+        windowLabel: cleanWindowLabel(figure.window),
+        kind: figure.kind
+      }
+    })
+    .filter(Boolean)
+    .sort((a, b) => String(a.label).localeCompare(String(b.label)))
+    .slice(0, 2)
+}
+
+function unrankedBalanceLabels(others, alternatives) {
+  const shown = new Set(alternatives.map(item => item.id))
+  return others
+    .filter(row => !shown.has(row.id) && usableBalanceAmount(preferredBalance(row)) != null)
+    .map(row => compactProviderLabel(row))
+    .slice(0, 2)
+}
+
+function omittedNote(count) {
+  if (!count) return ''
+  return ` ${count} window${count === 1 ? '' : 's'} had no remaining percent and ${count === 1 ? 'was' : 'were'} left out of the choice.`
+}
+
+function nextRequestDecision(activeRow, model, otherRows = []) {
+  const empty = {
+    verdict: 'unknown',
+    headline: 'No next-request choice',
+    reason: 'No provider row was reported, so no funding choice is made.',
+    figure: null,
+    resetAt: null,
+    windowLabel: null,
+    alternatives: [],
+    withheldLabels: [],
+    omittedWindows: 0
+  }
+  if (!activeRow) return empty
+  const others = (Array.isArray(otherRows) ? otherRows : []).filter(row => row && row.id && row.id !== activeRow.id)
+  const label = compactProviderLabel(activeRow)
+  const omittedWindows = omittedWindowCount(activeRow, model)
+  const state = fundingState(activeRow, model)
+  const windows = knownWindows(activeRow, model)
+  const note = omittedNote(omittedWindows)
+
+  if (windows.length > 0) {
+    const blocked = windows.filter(window => round(window.remaining_percent) <= 0)
+    const open = windows.filter(window => round(window.remaining_percent) > 0)
+    const tight = tightestKnown(blocked.length ? blocked : windows)
+    const windowLabel = cleanWindowLabel(tight)
+    const resetAt = tight?.reset_at || tight?.resets_at || null
+    const openNote = open.length
+      ? ` ${cleanWindowLabel(open[0])} still has ${round(open[0].remaining_percent)}% left, but a spent window blocks the allowance.`
+      : ''
+    if (blocked.length > 0) {
+      const balance = usableBalanceAmount(state.balance) != null ? state.balance : null
+      const alternatives = balance ? [] : contextualWindows(others, windowKind(tight))
+      const zeroBalance = state.balance && finiteNumber(state.balance.amount) === 0
+      const missingAmount = state.balance && finiteNumber(state.balance.amount) == null
+      const boundary = ' This plugin only reads reported figures. It does not route requests. Hermes pool routing is separate and is not shown here.'
+      if (balance) {
+        return {
+          verdict: 'fallback',
+          headline: `Reported balance ${money(balance)}`,
+          reason: `${windowLabel} is reported exhausted. ${money(balance)} is the remaining reported balance, not the charge for the next request.${openNote}${boundary}${note}`,
+          figure: money(balance),
+          resetAt,
+          windowLabel,
+          alternatives,
+          withheldLabels: unrankedBalanceLabels(others, alternatives),
+          omittedWindows
+        }
+      }
+      if (!resetAt) {
+        return {
+          verdict: 'unknown',
+          headline: 'No funding figure',
+          reason: `${windowLabel} is reported exhausted, and no remaining paid balance was reported. Missing data is not a funding result. Nothing was filled in as zero.${openNote}${zeroBalance ? ' A paid balance was reported at 0. That is not treated as remaining balance.' : ''}${missingAmount ? ' A balance row had no amount, so no balance figure is shown.' : ''}${boundary}${note}`,
+          figure: null,
+          resetAt: null,
+          windowLabel,
+          alternatives,
+          withheldLabels: unrankedBalanceLabels(others, alternatives),
+          omittedWindows
+        }
+      }
+      return {
+        verdict: 'wait',
+        headline: `Wait for ${windowLabel}`,
+        reason: `${windowLabel} is reported exhausted.${openNote}${zeroBalance ? ' A paid balance was reported at 0. That is not treated as remaining balance.' : ''}${missingAmount ? ' A balance row had no amount, so no balance figure is shown.' : ''} No remaining paid balance was reported.${boundary}${note}`,
+        figure: '0% left',
+        resetAt,
+        windowLabel,
+        alternatives,
+        withheldLabels: unrankedBalanceLabels(others, alternatives),
+        omittedWindows
+      }
+    }
+    const remaining = round(tight.remaining_percent)
+    const kind = windowKind(tight)
+    const boundary = ' This plugin only reads reported figures. It does not route requests. Hermes pool routing is separate and is not shown here.'
+    if (remaining <= LOW_HEADROOM_PERCENT) {
+      return {
+        verdict: 'low',
+        headline: `Low room on ${label}`,
+        reason: `${windowLabel} reports ${remaining}% left on ${label}. That percent belongs to this window. A matching window kind elsewhere is context only. A different window or a dollar balance is not compared.${boundary}${note}`,
+        figure: `${remaining}% left`,
+        resetAt,
+        windowLabel,
+        alternatives: contextualWindows(others, kind),
+        withheldLabels: unrankedBalanceLabels(others, contextualWindows(others, kind)),
+        omittedWindows
+      }
+    }
+    return {
+      verdict: 'stay',
+      headline: `Stay on ${label}`,
+      reason: `${windowLabel} reports ${remaining}% left. That percent is this window only. It is not capacity, and it is not compared with a different cap or window.${note}`,
+      figure: `${remaining}% left`,
+      resetAt,
+      windowLabel,
+      alternatives: [],
+      withheldLabels: [],
+      omittedWindows
+    }
+  }
+
+  if (state.kind === 'balance' && state.balance) {
+    const amount = finiteNumber(state.balance.amount)
+    if (amount == null) {
+      return {
+        verdict: 'unknown',
+        headline: 'Balance amount unavailable',
+        reason: `A balance was reported for ${label} without an amount, so no funding figure is shown. Nothing is filled in as zero.${note}`,
+        figure: null,
+        resetAt: null,
+        windowLabel: null,
+        alternatives: [],
+        withheldLabels: [],
+        omittedWindows
+      }
+    }
+    if (amount <= 0) {
+      return {
+        verdict: 'unknown',
+        headline: 'Reported balance is 0',
+        reason: `The reported balance for ${label} is 0. A zero report is not a remaining paid balance, and it is not a funding result for any other product. This plugin does not invent a figure and does not route requests.`,
+        figure: null,
+        resetAt: null,
+        windowLabel: null,
+        alternatives: [],
+        withheldLabels: unrankedBalanceLabels(others, []),
+        omittedWindows
+      }
+    }
+    return {
+      verdict: 'stay',
+      headline: `Reported balance ${money(state.balance)}`,
+      reason: `${money(state.balance)} is remaining reported balance, not the charge for the next request. Other balances are different products and are not ranked.`,
+      figure: money(state.balance),
+      resetAt: null,
+      windowLabel: null,
+      alternatives: [],
+      withheldLabels: [],
+      omittedWindows
+    }
+  }
+
+  const detail = Array.isArray(activeRow.details) && typeof activeRow.details[0] === 'string' ? activeRow.details[0] : ''
+  if (activeRow.available) {
+    return {
+      verdict: 'unknown',
+      headline: 'No next-request choice',
+      reason: `${detail || activeRow.unavailable_reason || 'No window or balance was reported, so no funding choice is made.'}${note}`,
+      figure: null,
+      resetAt: null,
+      windowLabel: null,
+      alternatives: [],
+      withheldLabels: [],
+      omittedWindows
+    }
+  }
+  return {
+    verdict: 'unknown',
+    headline: 'Usage unavailable',
+    reason: `${activeRow.unavailable_reason || detail || 'No usage figure was reported for ' + label + '.'} Missing or unavailable data is not a funding result. This plugin does not invent a figure and does not route requests.`,
+    figure: null,
+    resetAt: null,
+    windowLabel: null,
+    alternatives: [],
+    withheldLabels: [],
+    omittedWindows
+  }
+}
+
+function coverageRowText(row) {
+  return [row?.id, row?.name, row?.auth_type, row?.capability, row?.lane, row?.reader]
+    .filter(value => typeof value === 'string' && value)
+    .join(' ')
+    .toLowerCase()
+}
+
+function coverageInventory(payload) {
+  const coverage = payload?.official_coverage
+  if (coverage == null) return { state: 'absent' }
+  if (typeof coverage !== 'object' || Array.isArray(coverage)) return { state: 'unknown', reason: 'not an object' }
+  if (coverage.ok === false) {
+    return { state: 'unavailable', reason: String(coverage.reason || 'unavailable'), probed: coverage.probed === true }
+  }
+  const quota = Array.isArray(coverage.quota) ? coverage.quota.filter(row => row && (row.id || row.name)) : null
+  const inventory = Array.isArray(coverage.inventory_only) ? coverage.inventory_only.filter(row => row && (row.id || row.name)) : null
+  if (!quota || !inventory) return { state: 'unknown', reason: 'lists missing' }
+  return {
+    state: 'ready',
+    probed: coverage.probed === true,
+    probeReported: typeof coverage.probed === 'boolean',
+    quota,
+    inventory,
+    quotaCount: finiteNumber(coverage.quota_count) ?? quota.length,
+    inventoryCount: finiteNumber(coverage.inventory_only_count) ?? inventory.length
+  }
+}
+
 function chipDescription(row, model, data, switching, ready, refetchError, scope, backendGone) {
   if (switching) return `Switching profile — ${scope.fetchProfile} usage will refresh when the new profile is ready.`
   const updated = data?.fetched_at ? new Date(data.fetched_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : 'not yet'
@@ -1944,6 +2215,93 @@ function CodexResetPanel({ row, ctx, profile }) {
   })
 }
 
+const NEXT_REQUEST_VERDICT = {
+  stay: 'Stay',
+  low: 'Tight',
+  wait: 'Wait',
+  fallback: 'Balance',
+  unavailable: 'Blocked',
+  unknown: 'Unknown'
+}
+
+function nextRequestTone(verdict) {
+  if (verdict === 'wait' || verdict === 'unavailable') return 'var(--dt-destructive)'
+  if (verdict === 'low') return 'var(--ui-orange)'
+  if (verdict === 'unknown') return 'var(--ui-text-quaternary)'
+  return 'var(--ui-accent)'
+}
+
+function withheldDecisionNote(labels) {
+  if (!Array.isArray(labels) || labels.length === 0) return null
+  const named = labels.length === 1 ? labels[0] : `${labels[0]} and ${labels[1]}`
+  const verb = labels.length === 1 ? 'was' : 'were'
+  return `${named} ${verb} not compared. A dollar balance and a percent window are different products.`
+}
+
+function NextRequestDecision({ row, model, rows, compact = false, stale = false }) {
+  if (!row) return null
+  const decision = nextRequestDecision(row, model, rows)
+  const tone = nextRequestTone(decision.verdict)
+  const reset = decision.resetAt ? formatReset(decision.resetAt) : null
+  const withheld = withheldDecisionNote(decision.withheldLabels)
+  const headlineStyle = compact
+    ? { ...textPrimary, margin: 0, fontSize: 'var(--portal-type-section-size, 0.875rem)', fontWeight: 'var(--portal-weight-medium, 600)', lineHeight: 1.35, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }
+    : { ...textPrimary, margin: 0, fontFamily: 'var(--portal-font-display, inherit)', fontSize: 'var(--portal-type-display-sm-size, 1.25rem)', fontWeight: 'var(--portal-weight-display, 400)', letterSpacing: 'var(--portal-tracking-display, -1px)', lineHeight: 1.15, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }
+  return jsxs('section', {
+    'data-next-request-decision': decision.verdict,
+    'aria-label': `Next request: ${decision.headline}`,
+    style: {
+      display: 'grid',
+      gap: compact ? 6 : 8,
+      minWidth: 0,
+      margin: compact ? 0 : '12px 18px 0',
+      padding: compact ? '2px 0 2px 10px' : '14px 16px 14px 14px',
+      border: compact ? 'none' : HAIRLINE,
+      borderRadius: compact ? 0 : 'var(--portal-radius-card, 4px)',
+      background: compact ? 'transparent' : 'var(--ui-bg-card)',
+      borderLeft: `2px solid ${tone}`
+    },
+    children: [
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, minWidth: 0 },
+        children: [
+          jsx('span', {
+            style: { ...textSecondary, fontFamily: 'var(--portal-font-signal, inherit)', fontSize: 'var(--portal-type-caption-size, 0.75rem)', letterSpacing: 'var(--portal-tracking-caption, 0.06em)', textTransform: 'uppercase', fontWeight: 'var(--portal-weight-medium, 600)' },
+            children: 'Next request'
+          }, 'eyebrow'),
+          jsx(Badge, { variant: 'outline', size: 'xs', children: NEXT_REQUEST_VERDICT[decision.verdict] || 'Unknown' }, 'verdict')
+        ]
+      }, 'kicker'),
+      jsx('h2', { style: headlineStyle, children: decision.headline }, 'headline'),
+      jsx('p', {
+        style: { ...textSecondary, margin: 0, fontFamily: 'var(--portal-font-body, inherit)', fontSize: 'var(--portal-type-body-size, 0.875rem)', lineHeight: 1.45, overflowWrap: 'anywhere' },
+        children: decision.reason
+      }, 'reason'),
+      reset
+        ? jsx('span', { style: { ...textSecondary, fontSize: 'var(--portal-type-meta-size, 0.75rem)', fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' }, children: reset }, 'reset')
+        : null,
+      decision.alternatives.length
+        ? jsx('div', {
+            style: { display: 'grid', gap: 4, minWidth: 0 },
+            children: decision.alternatives.map(item => jsxs('div', {
+              style: { display: 'flex', flexWrap: 'wrap', gap: '2px 8px', minWidth: 0, justifyContent: 'space-between' },
+              children: [
+                jsx('span', { style: { ...textSecondary, fontSize: 'var(--portal-type-meta-size, 0.75rem)', overflowWrap: 'anywhere', minWidth: 0 }, children: `Same window kind · ${item.label} · ${item.windowLabel}` }, 'name'),
+                jsx('strong', { style: { ...textPrimary, fontSize: 'var(--portal-type-meta-size, 0.75rem)', fontVariantNumeric: 'tabular-nums' }, children: item.figure }, 'figure')
+              ]
+            }, item.id))
+          }, 'alternatives')
+        : null,
+      withheld
+        ? jsx('span', { style: { ...textSecondary, fontSize: 'var(--portal-type-meta-size, 0.75rem)', lineHeight: 1.4, overflowWrap: 'anywhere' }, children: withheld }, 'withheld')
+        : null,
+      stale
+        ? jsx('span', { style: { ...textSecondary, fontSize: 'var(--portal-type-meta-size, 0.75rem)', lineHeight: 1.4, color: 'var(--ui-orange)', overflowWrap: 'anywhere' }, children: 'Stale: these figures are from the last successful read, not a fresh account check.' }, 'stale')
+        : null
+    ]
+  })
+}
+
 function ActiveProvider({ row, model, ctx, profile }) {
   const state = fundingState(row, model)
   const plan = row?.plan || (state.kind === 'balance' ? 'API credits' : 'Account usage')
@@ -2262,6 +2620,7 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
           state,
           query,
           backendGone,
+          stale: figuresAreStale({ switching, ready, refetchError, payload: matched, row }),
           provider: provider || row?.id,
           sessionId,
           // `subagent.list` is owner-checked against the socket that commissioned
@@ -2278,7 +2637,7 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
   })
 }
 
-function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, provider, sessionId, active, gateway, providerRows, onRequestClose }) {
+function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, stale = false, provider, sessionId, active, gateway, providerRows, onRequestClose }) {
   // Compact current-provider detail popover. Shows only the ACTIVE provider's
   // extra details (its windows, reset, balance), plus a way to open the full
   // page. Respects the same divergence/back-end state as the chip.
@@ -2437,6 +2796,7 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, p
           hasRates || hasPeak
             ? jsx(RatesPanel, { row, compact: true, always: true }, 'rates')
             : null,
+          jsx(NextRequestDecision, { row, model, rows: providerRows, compact: true, stale }, 'decision'),
           jsxs('div', {
             style: { display: 'grid', gap: 8, borderTop: HAIRLINE, paddingTop: 11, marginTop: 1, justifyItems: 'stretch' },
             children: [
@@ -2979,6 +3339,131 @@ function SettingsSection({ ctx, onChanged }) {
   })
 }
 
+function figuresAreStale({ switching = false, ready = true, refetchError = false, payload = null, row = null } = {}) {
+  return Boolean(
+    switching
+    || ready === false
+    || refetchError
+    || payload?.freshness?.stale === true
+    || row?.freshness?.stale === true
+    || row?.provenance?.cache === 'stale'
+  )
+}
+
+function coverageProbeLine(report) {
+  if (!report?.probeReported) return 'Probe state was not reported.'
+  return report.probed ? 'This payload says the list was probed.' : 'Registry list only. No account was probed.'
+}
+
+function CoverageRow({ row }) {
+  const name = row?.name || row?.id || 'Unnamed'
+  const id = row?.id && row.id !== name ? row.id : ''
+  const meta = [row?.auth_type, row?.capability, row?.reader === 'unscheduled' ? 'reader unscheduled' : '', row?.core_fetcher ? 'core fetcher' : '']
+    .filter(Boolean)
+    .join(' · ')
+  return jsxs('li', {
+    style: { display: 'grid', gap: 2, minWidth: 0, padding: '6px 0', borderTop: HAIRLINE },
+    children: [
+      jsx('span', { style: { ...textPrimary, fontSize: 'var(--portal-type-meta-size, 0.75rem)', overflowWrap: 'anywhere' }, children: name }, 'name'),
+      id ? jsx('span', { style: { ...textSecondary, fontSize: 'var(--portal-type-caption-size, 0.75rem)', overflowWrap: 'anywhere' }, children: id }, 'id') : null,
+      meta ? jsx('span', { style: { ...textSecondary, fontSize: 'var(--portal-type-caption-size, 0.75rem)', overflowWrap: 'anywhere' }, children: meta }, 'meta') : null
+    ]
+  })
+}
+
+function CoverageInventory({ payload }) {
+  const report = coverageInventory(payload)
+  const [query, setQuery] = useState('')
+  const needle = query.trim().toLowerCase()
+  const shell = {
+    display: 'grid',
+    gap: 8,
+    minWidth: 0,
+    margin: '0 18px 16px',
+    padding: '12px 14px',
+    border: HAIRLINE,
+    borderRadius: 'var(--portal-radius-card, 4px)',
+    background: 'var(--ui-bg-card)'
+  }
+  if (report.state === 'absent') {
+    return jsx('section', {
+      'data-coverage-inventory': 'absent',
+      'aria-label': 'Official coverage',
+      style: shell,
+      children: jsx('p', { style: { ...textSecondary, margin: 0, fontSize: 'var(--portal-type-meta-size, 0.75rem)', lineHeight: 1.4 }, children: 'Coverage inventory was not in this payload. Nothing was filled in.' })
+    })
+  }
+  if (report.state !== 'ready') {
+    return jsx('section', {
+      'data-coverage-inventory': report.state,
+      'aria-label': 'Official coverage',
+      style: shell,
+      children: jsx('p', { style: { ...textSecondary, margin: 0, fontSize: 'var(--portal-type-meta-size, 0.75rem)', lineHeight: 1.4, overflowWrap: 'anywhere' }, children: `Coverage inventory unavailable (${report.reason || 'unknown'}). No list was invented, and no account was read.` })
+    })
+  }
+  const matches = rows => needle ? rows.filter(row => coverageRowText(row).includes(needle)) : rows
+  const quota = matches(report.quota)
+  const inventory = matches(report.inventory)
+  const list = (rows, empty) => rows.length
+    ? jsx('ul', { style: { listStyle: 'none', margin: 0, padding: 0, minWidth: 0 }, children: rows.map(row => jsx(CoverageRow, { row }, row.id || row.name)) })
+    : jsx('p', { style: { ...textSecondary, margin: '6px 0 0', fontSize: 'var(--portal-type-meta-size, 0.75rem)' }, children: empty })
+  return jsxs('section', {
+    'data-coverage-inventory': 'ready',
+    'aria-labelledby': 'provider-usage-coverage-heading',
+    style: shell,
+    children: [
+      jsx('h2', {
+        id: 'provider-usage-coverage-heading',
+        style: { ...textPrimary, margin: 0, fontFamily: 'var(--portal-font-display, inherit)', fontSize: 'var(--portal-type-section-size, 0.875rem)', fontWeight: 'var(--portal-weight-display, 400)', letterSpacing: 'var(--portal-tracking-display, -1px)' },
+        children: 'Official coverage'
+      }, 'title'),
+      jsx('p', {
+        style: { ...textSecondary, margin: 0, fontSize: 'var(--portal-type-meta-size, 0.75rem)', lineHeight: 1.4, overflowWrap: 'anywhere' },
+        children: `${report.quotaCount} quota reads · ${report.inventoryCount} inventory only. ${coverageProbeLine(report)}`
+      }, 'summary'),
+      jsxs('label', {
+        style: { display: 'grid', gap: 4, minWidth: 0 },
+        children: [
+          jsx('span', { style: { ...textSecondary, fontSize: 'var(--portal-type-caption-size, 0.75rem)', letterSpacing: 'var(--portal-tracking-caption, 0.06em)', textTransform: 'uppercase' }, children: 'Search coverage' }, 'label'),
+          jsx('input', {
+            type: 'search',
+            value: query,
+            'aria-label': 'Search official coverage',
+            placeholder: 'Filter by name or id',
+            onChange: event => setQuery(event.target.value),
+            style: {
+              width: '100%',
+              minWidth: 0,
+              boxSizing: 'border-box',
+              border: HAIRLINE,
+              borderRadius: 'var(--portal-radius-card, 4px)',
+              background: 'var(--ui-bg-editor)',
+              color: 'var(--ui-text-primary)',
+              font: 'inherit',
+              fontSize: 'var(--portal-type-meta-size, 0.75rem)',
+              padding: '6px 8px'
+            }
+          }, 'input')
+        ]
+      }, 'search'),
+      jsxs('details', {
+        style: { minWidth: 0 },
+        children: [
+          jsx('summary', { style: { ...textPrimary, cursor: 'pointer', fontSize: 'var(--portal-type-meta-size, 0.75rem)' }, children: `Quota reads (${quota.length})` }, 'summary'),
+          list(quota, needle ? 'No quota rows match.' : 'No quota rows were listed.')
+        ]
+      }, 'quota'),
+      jsxs('details', {
+        style: { minWidth: 0 },
+        children: [
+          jsx('summary', { style: { ...textPrimary, cursor: 'pointer', fontSize: 'var(--portal-type-meta-size, 0.75rem)' }, children: `Inventory only (${inventory.length})` }, 'summary'),
+          list(inventory, needle ? 'No inventory rows match.' : 'No inventory-only rows were listed.')
+        ]
+      }, 'inventory')
+    ]
+  })
+}
+
 function ProviderUsagePage({ ctx, initialProvider = '' }) {
   const model = useValue(host.state.model)
   const sessionId = useValue(host.state.focusedSessionId)
@@ -3127,6 +3612,10 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
       children: [
         staleBanner,
         selected
+          ? jsx(NextRequestDecision, { row: selected, model, rows, stale: figuresAreStale({ switching, ready, refetchError, payload: matched, row: selected }) }, 'decision')
+          : null,
+        jsx(CoverageInventory, { payload: matched }, 'coverage'),
+        selected
           ? jsx(ActiveProvider, { row: selected, model, ctx, profile: scope.fetchProfile }, 'active')
           : null,
         jsxs('section', {
@@ -3163,7 +3652,7 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
   })
 }
 
-export { CatalogSection, SettingsSection, ConnectionCard, ConnectionCardsSection, DefinitionBadge, DefinitionPanel, RunningAgentsFooter, RunningAgentsSection, activeSourceId, catalogSetupText, compactFundingSummary, connectionSetupText, connectionStateMeta, eventOwns, fundingState, governingWindows, isBackendNotEnabled, mergeOpenCodeRows, normaliseRunningAgents, profileScope, providerFromPayload, providerScopeKey, providerUsageQueryKey, rememberProvider, rememberedProvider, rememberedSessionProvider, resolveUsageScope, runningAgentAccount, runningAgentGroups, runningAgentProvider, runningAgentTotal, runningAgentsQueryKey, sharedPoolUsage, shouldEnterProfileSwitch, shouldSettleProfileSwitch, statusFundingSummary }
+export { CatalogSection, SettingsSection, ConnectionCard, ConnectionCardsSection, DefinitionBadge, DefinitionPanel, RunningAgentsFooter, RunningAgentsSection, activeSourceId, catalogSetupText, compactFundingSummary, connectionSetupText, connectionStateMeta, coverageInventory, eventOwns, fundingState, governingWindows, isBackendNotEnabled, mergeOpenCodeRows, nextRequestDecision, normaliseRunningAgents, profileScope, providerFromPayload, providerScopeKey, providerUsageQueryKey, rememberProvider, rememberedProvider, rememberedSessionProvider, resolveUsageScope, runningAgentAccount, runningAgentGroups, runningAgentProvider, runningAgentTotal, runningAgentsQueryKey, sharedPoolUsage, shouldEnterProfileSwitch, shouldSettleProfileSwitch, statusFundingSummary }
 
 export default {
   id: 'jg-provider-usage',

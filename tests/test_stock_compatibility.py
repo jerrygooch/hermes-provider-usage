@@ -253,6 +253,11 @@ class StockCompatibilityTests(unittest.TestCase):
         self.assertTrue(any("not exposed" in detail for detail in row["details"]))
 
     def test_go_uses_the_bundled_stock_provider_hook(self):
+        from providers import bundled_profiles
+        from providers.base import ProviderProfile
+
+        go = next(profile for profile in bundled_profiles() if profile.name == "opencode-go")
+        self.assertIsNot(type(go).fetch_account_usage, ProviderProfile.fetch_account_usage)
         with self.stock_auth(), mock_http(_stock_route_handler):
             row = backend._fetch_opencode_go()
         self.assertTrue(row["available"])
@@ -260,21 +265,29 @@ class StockCompatibilityTests(unittest.TestCase):
         self.assertEqual([window["label"] for window in row["limits"][0]["windows"]],
                          ["5-hour", "Weekly", "Monthly"])
 
-    def test_nous_uses_stock_core_builder_without_importing_private_auth(self):
-        from hermes_cli.nous_account import NousPortalAccountInfo, NousPortalSubscriptionInfo
+    def test_nous_uses_the_released_dispatcher_not_a_guessed_reader(self):
+        source = BACKEND_PATH.read_text(encoding="utf-8")
+        self.assertNotIn("_fetch_portal_account", source)
+        self.assertNotIn("hermes_cli.nous_account", source)
+        self.assertNotIn("read_nous_portal_account", source)
+        self.assertNotIn("get_nous_portal_account_info", source)
 
-        account = NousPortalAccountInfo(
-            logged_in=True, source="account_api", fresh=True,
-            portal_base_url="https://portal.example.test",
-            subscription=NousPortalSubscriptionInfo(
-                plan="Nous Pro", monthly_credits=100.0, credits_remaining=40.0),
-        )
-        with mock.patch("agent.account_usage._fetch_portal_account", return_value=account):
+        from providers import bundled_profiles
+        from providers.base import ProviderProfile
+        import agent.account_usage as core_usage
+
+        nous = next(profile for profile in bundled_profiles() if profile.name == "nous")
+        self.assertIs(type(nous).fetch_account_usage, ProviderProfile.fetch_account_usage)
+        self.assertNotIn("nous", core_usage._USAGE_FETCHERS)
+
+        def boom(request):
+            raise AssertionError(f"nous must not call {request.url}")
+
+        with mock_http(boom):
+            snapshot = core_usage.fetch_account_usage("nous", read_only=True)
             row = backend._fetch_nous()
-        self.assertTrue(row["available"])
-        self.assertEqual(row["plan"], "Nous Pro")
-        self.assertEqual(row["limits"][0]["windows"][0]["label"], "Subscription")
-        self.assertEqual(row["limits"][0]["windows"][0]["used_percent"], 60.0)
+        self.assertIsNone(snapshot)
+        self.assertFalse(row["available"])
 
     def test_xai_stays_unavailable_with_an_official_link_not_a_token_read(self):
         with mock.patch("hermes_cli.plugin_provider_requests.credentialed_provider_request",

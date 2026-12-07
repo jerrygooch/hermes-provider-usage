@@ -160,6 +160,26 @@ function computeGeometry(containerId) {
       if (el) records[key] = box(el)
     }
   }
+  const coverage = pick('[data-coverage-inventory]')
+  if (coverage) {
+    records.coverageInventory = {
+      ...box(coverage),
+      state: coverage.getAttribute('data-coverage-inventory'),
+      scrollWidth: coverage.scrollWidth,
+      clientWidth: coverage.clientWidth,
+      overflowX: coverage.scrollWidth - coverage.clientWidth,
+      text: (coverage.innerText || '').slice(0, 400)
+    }
+  }
+  const decision = pick('[data-next-request-decision]')
+  if (decision) {
+    records.nextRequest = {
+      ...box(decision),
+      scrollWidth: decision.scrollWidth,
+      clientWidth: decision.clientWidth,
+      overflowX: decision.scrollWidth - decision.clientWidth
+    }
+  }
   // Theme vars actually in effect on the surface (proves real theme, and that
   // the accent/destructive tones resolved to the SDK's values).
   const cs = getComputedStyle(surfaceOf(target))

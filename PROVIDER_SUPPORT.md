@@ -13,7 +13,7 @@ Provider Usage answers one practical question: **what shared account resource go
 | OpenRouter | Remaining API credits | Tested | Uses the credential already configured in Hermes. |
 | SuperGrok / xAI OAuth | Subscription quota and reset data only when the host brokers `xai-oauth`; otherwise an unavailable row with the official Grok dashboard link | Brokered when the host supports `xai-oauth`; on a build without a broker the row is unavailable unless the opt-in compatibility setting is on | Uses an undocumented Grok billing endpoint that may change. The response does not expose a trustworthy plan tier, so the plugin labels the product **SuperGrok** and does not infer a higher tier. Stock never reads a raw token or invents a credit balance. |
 | Ollama Cloud | Session, weekly, and monthly usage windows plus per-model request counts | Experimental | Uses an account usage endpoint that is community-known rather than officially documented, so responses may change. Plans differ: newer plans report monthly credit usage; older ones report 5-hour and weekly windows. Reset times appear only when the account reports them; otherwise they stay marked unavailable. |
-| Nous Portal | Portal credit snapshot | Experimental | Availability depends on the installed Hermes version and the account capabilities exposed by its runtime. |
+| Nous Portal | Portal credit snapshot when the public dispatcher returns one | Unsupported on v0.23.6 and 48d9f38 | The released Nous profile does not override `fetch_account_usage`, and those hosts have no Nous core fetcher. The row stays unavailable. No private portal helper is called, and no reader name is guessed. |
 | Novita | Account balance: available, cash, pending charges and credit limit | Documented | The API returns integer strings in 1/10 000 units; the card converts them to USD. `availableBalance` is shown as **Available balance**, never relabelled as cash. |
 | DeepInfra | Balance, scoped credits, suspension and overdue invoices | Documented | DeepInfra reports a **negative** Stripe balance when funds are available, so the card shows the usable side and says so. Scoped credits are converted from cents. |
 | Fireworks | 30-day spend by line item | Documented | Requires two calls: the account id, then the billing summary. Currency comes from `totalCost.currencyCode`; no unit is assumed. |
@@ -24,6 +24,28 @@ Provider Usage answers one practical question: **what shared account resource go
 | Z.ai / GLM | Always-listed connection card separating GLM Coding Plan subscription quota from standard pay-as-you-go API billing, including global/China endpoints | Schema/fixture-tested; **no live account and no core `zai` account-usage hook** | Coding Plan applies a 5-hour and a weekly limit across supported tools; Coding Plan keys do not consume standard API balance. Standard keys bill from balance or usage bundles and do not consume plan quota. Keys are product-specific; global is `api.z.ai`, China is `open.bigmodel.cn`. No remaining quota or credit is invented. |
 
 **Tested** in this table means automated stock-compatibility or fixture tests, not a live call to a private account. The Claude subscription card, Gemini, Z.ai, Moonshot and ElevenLabs were not live-account-tested for this release. The Novita, DeepInfra, Fireworks and Arcee readers are fixture-tested against the response shapes in each vendor's documentation; none has been exercised against a funded account, so their first live read is unproven. A stock build with no xAI broker shows the official Grok link unless compatibility mode is switched on.
+
+## Official providers: meters, hooks, and inventory
+
+Canonical ids are the static auth rows (`hermes_cli.auth._REGISTRY_ROWS`) plus every released bundled profile (`providers.bundled_profiles()`). That catalog executes shipped `plugins/model-providers/*` into private modules. It does not read config, touch `PROVIDER_REGISTRY`, read a secret, or call an account endpoint. Aliases are not extra providers. A plugin directory that registers several profiles keeps every name, including a hidden one.
+
+A **scheduled meter** is a refresh this plugin actually runs that has a real read: a core `_USAGE_FETCHERS` entry, a bundled profile that overrides `fetch_account_usage`, or a plugin meter with its own endpoint (DeepSeek, Ollama Cloud, xAI OAuth). A **supported hook** is a released profile override of `fetch_account_usage`; core dispatches to it when no core fetcher owns the id. **Inventory only** is every other official id. OpenCode Zen is scheduled as an access check, not a meter. Nous is scheduled in the refresh loop but has no fetcher and no hook, so it stays inventory.
+
+The live report follows the host catalog. Pristine **v0.23.6** (`a6d60eda2aa6d0bf59189a79647ca8e35600a141`) and installed **48d9f38** reconcile to the same static rows, the same three core fetchers, and the same 48 bundled profiles. `copilot` and `copilot-acp` directories on the installed tree have no provider `__init__.py`, so they do not register.
+
+| Lane | v0.23.6 count | Meaning |
+| --- | --- | --- |
+| Inventory | 51 | 48 bundled profiles plus 3 registry-only ids (`openai-api`, `xai-oauth`, `tencent-tokenplan`). Includes hidden `solstice`. |
+| Scheduled meters | 7 | `openai-codex`, `anthropic`, `openrouter`, `opencode-go`, `deepseek`, `ollama-cloud`, `xai-oauth`. The pane still reads this list as `quota`. |
+| Supported hooks | 1 | `opencode-go` only. It is also a scheduled meter. Core falls back to that hook. |
+| Inventory only | 44 | Official ids with no scheduled meter and no usage hook. Includes Google `gemini` and Nous. |
+| Profiles outside the static rows | 17 | Includes `openrouter`, `gemini`, `solstice`, `deepinfra`, `fireworks`, `novita`, and the extra Alibaba / CommandCode names. |
+| Registry ids with no bundled profile | 3 | `openai-api`, `xai-oauth`, `tencent-tokenplan` |
+| Core usage fetchers | 3 | `openai-codex`, `anthropic`, `openrouter` |
+
+`GET /diagnostics` and the overview payload include `official_coverage`. `probed` is false. `aliases` maps each alias to its canonical id (`google` → `gemini`, `or` → `openrouter`). `multi_provider_bundles` keeps directory membership: `google` is `gemini` + `solstice`, `opencode-zen` is `opencode-zen` + `opencode-go`, and Alibaba, Alibaba Coding Plan, CommandCode, Kimi, and MiniMax keep every registered name.
+
+Nous, when the dispatcher returns a snapshot, serializes that snapshot. On v0.23.6 and 48d9f38 the dispatcher returns none, so the row is unavailable.
 
 ## Always-listed popular-provider cards
 
@@ -126,9 +148,11 @@ or private auth module.
 
 - **Core read-only snapshots:** OpenAI Codex, Anthropic, OpenRouter and OpenCode
   Go call `agent.account_usage.fetch_account_usage(provider, read_only=True)`.
-  Codex keeps the exact provider body on `snapshot.raw`. Nous uses the stock
-  core `build_nous_credits_snapshot` builder when the host has no `fetch_account_usage`
-  entry for it.
+  Codex keeps the exact provider body on `snapshot.raw`. OpenCode Go is the
+  released profile hook: core calls it when no core fetcher owns `opencode-go`.
+  Nous uses the same dispatcher and nothing else. The released Nous profile
+  does not override the hook, and v0.23.6 and 48d9f38 have no Nous fetcher, so
+  the row is unavailable.
 - **Stock API-key fallbacks:** DeepSeek, Ollama Cloud and OpenCode Zen have no
   stock core fetcher. The profile's own key is read only through
   `agent.secret_scope.get_secret` and sent only to that provider's fixed HTTPS
