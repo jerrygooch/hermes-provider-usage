@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0 — provider coverage and next-request guidance
+
+The overview now separates providers Hermes supports from providers with usage meters. On Hermes v0.23.6 it lists 51 provider IDs, seven with scheduled quota or balance reads. Search the inventory without connecting an account.
+
+The Next request card shows the focused provider’s reported allowance, reset or remaining balance. Stale and unknown readings are labeled; money is not ranked against percentages. The card does not change routing. Nous now uses the host’s account-usage path and stays unavailable when the host supplies no meter.
+
 ## 0.10.6 — the provider list stops hiding signed-in accounts; card text stops being cut
 
 Two defects made the chip look broken next to a working backend.
