@@ -3230,16 +3230,17 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
   })
 
   const header = jsxs('header', {
-    style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '13px 18px', borderBottom: HAIRLINE },
+    style: { display: 'flex', alignItems: 'center', gap: 10, padding: '13px 18px', borderBottom: HAIRLINE },
     children: [
+      // Native window controls overlay the trailing edge of full-page routes.
+      jsx('div', { style: { flex: '0 0 auto', WebkitAppRegion: 'no-drag' }, children: refreshButton }, 'refresh'),
       jsxs('div', {
         style: { minWidth: 0, display: 'grid', gap: 2 },
         children: [
           jsx('h1', { style: { ...textPrimary, margin: 0, fontSize: 13, lineHeight: 1.35, fontWeight: 650 }, children: 'Provider usage' }, 'title'),
           jsx('span', { style: { ...textSecondary, fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: scopeSubtitle }, 'subtitle')
         ]
-      }, 'title-block'),
-      jsx('div', { children: refreshButton }, 'refresh')
+      }, 'title-block')
     ]
   })
 

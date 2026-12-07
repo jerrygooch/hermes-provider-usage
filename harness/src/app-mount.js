@@ -160,6 +160,11 @@ function computeGeometry(containerId) {
       if (el) records[key] = box(el)
     }
   }
+  const refresh = pick('header button[aria-label="Refresh provider usage"]')
+  if (refresh) {
+    const b = refresh.getBoundingClientRect(), h = refresh.closest('header').getBoundingClientRect()
+    records.refreshControl = { leftInset: b.left - h.left, rightClearance: h.right - b.right, hit: refresh.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2)) }
+  }
   const coverage = pick('[data-coverage-inventory]')
   if (coverage) {
     records.coverageInventory = {

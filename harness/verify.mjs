@@ -141,6 +141,8 @@ for (const label of labels) {
   if (!e.theme && destructive !== '#cf2d56') problems.push(`destructive token ${destructive} ≠ #cf2d56`)
   if (!e.paneRect || e.paneRect.width < 1) problems.push('pane has no geometry')
   if (fixture === 'next-request-decision') {
+    const refresh = e.geometry?.refreshControl
+    if (!refresh?.hit || refresh.leftInset > 32 || refresh.rightClearance < 150) problems.push('Refresh must be hittable on the leading edge, clear of native caption controls')
     if (!e.geometry || !Object.prototype.hasOwnProperty.call(e.geometry, 'nextRequest')) {
       problems.push('decision card absence was not measured')
     } else if (e.geometry.nextRequest) {
