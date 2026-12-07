@@ -78,8 +78,8 @@ const EXPECT = {
   },
   'next-request-decision': {
     registeredName: 'Provider Usage',
-    needles: ['NEXT REQUEST', 'Low room on Codex', '8% left', 'Same window kind', 'Claude', '70% left', 'DeepSeek was not compared', 'does not route requests', 'Official coverage', 'No account was probed.'],
-    forbidden: ['switch to DeepSeek', 'better deal', 'automatic switch', 'cannot fund', 'Next request bills', 'Hermes does not switch', 'Reported room', 'more capacity'],
+    needles: ['8% left', '40% left', '$4.00', '$18.40', 'Check reset credits', 'Official coverage', 'No account was probed.'],
+    forbidden: ['NEXT REQUEST', 'Next request', 'Low room on Codex', 'Same window kind', 'DeepSeek was not compared', 'does not route requests', 'No next-request choice', 'switch to DeepSeek', 'better deal', 'automatic switch', 'cannot fund', 'Next request bills', 'Hermes does not switch', 'Reported room', 'more capacity'],
     chipNeedle: 'Codex',
     chipGovern: '5h 8%'
   }
@@ -141,14 +141,10 @@ for (const label of labels) {
   if (!e.theme && destructive !== '#cf2d56') problems.push(`destructive token ${destructive} ≠ #cf2d56`)
   if (!e.paneRect || e.paneRect.width < 1) problems.push('pane has no geometry')
   if (fixture === 'next-request-decision') {
-    const card = e.geometry?.nextRequest
-    const paneWidth = e.paneRect?.width || 0
-    if (!card || !(card.rect?.w > 0) || !(card.rect?.h > 0)) {
-      problems.push('decision card has no positive geometry')
-    } else {
-      if (card.rect.w > paneWidth + 1) problems.push(`decision card ${Math.round(card.rect.w)}px wider than pane ${Math.round(paneWidth)}px`)
-      if (card.overflowX > 1) problems.push(`decision card overflows horizontally by ${Math.round(card.overflowX)}px`)
-      if (!String(card.text || '').includes('Low room on Codex')) problems.push('decision card text missing the verdict')
+    if (!e.geometry || !Object.prototype.hasOwnProperty.call(e.geometry, 'nextRequest')) {
+      problems.push('decision card absence was not measured')
+    } else if (e.geometry.nextRequest) {
+      problems.push('next-request card is still rendered')
     }
     const coverage = e.geometry?.coverageInventory
     if (!coverage || coverage.state !== 'ready' || !(coverage.rect?.w > 0)) {

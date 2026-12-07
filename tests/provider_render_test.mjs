@@ -748,31 +748,50 @@ const decisionFixture = {
 world.model = 'gpt-5.6'
 seedProvider('default', 'openai-codex')
 queryResult = { data: decisionFixture, isLoading: false, isError: false, isFetching: false, error: null, refetch: () => {} }
-const decisionPage = renderPage()
-const decisionChip = renderChip()
-check('page decision names the tight governing window', decisionPage, 'Low room on Codex')
-check('page decision keeps the request funded', decisionPage, '8% left')
-check('page decision lists a matching window as context', decisionPage, 'Same window kind · Claude · 5-hour')
-check('page decision withholds the dollar balance by name', decisionPage, 'DeepSeek was not compared')
-check('page decision uses the portal card radius token', decisionPage, '--portal-radius-card')
-check('page decision uses the portal display face', decisionPage, '--portal-font-display')
-check('page decision names the read-only boundary', decisionPage, 'does not route requests')
-nocheck('page decision does not tell Hermes to switch to DeepSeek', decisionPage, 'switch to DeepSeek')
-nocheck('page decision does not call the withheld balance a better deal', decisionPage, 'better deal')
-nocheck('page decision does not call a balance a charge', decisionPage, 'Next request bills')
-nocheck('page decision does not claim an account cannot fund', decisionPage, 'cannot fund')
-nocheck('page decision does not promise Hermes will not switch', decisionPage, 'Hermes does not switch')
-check('page renders the official coverage inventory', decisionPage, 'Official coverage')
-check('page says the coverage list was not probed', decisionPage, 'No account was probed.')
-check('page coverage search is labeled', decisionPage, 'Search official coverage')
-check('page coverage keeps inventory rows expandable', decisionPage, 'Amazon Bedrock')
-check('chip popover carries the same decision without moving view-all', decisionChip, 'View all providers')
-check('chip popover decision is compact and present', decisionChip, 'data-next-request-decision="low"')
-nocheck('chip popover does not carry the full coverage inventory', decisionChip, 'Official coverage')
+const coveragePage = renderPage()
+const coverageChip = renderChip()
+const cardAbsent = [
+  'data-next-request-decision',
+  'Next request',
+  'Low room on Codex',
+  'Same window kind',
+  'was not compared',
+  'does not route requests',
+  'No next-request choice',
+  'No funding figure'
+]
+for (const needle of cardAbsent) {
+  nocheck(`page has no next-request card (${needle})`, coveragePage, needle)
+  nocheck(`popover has no next-request card (${needle})`, coverageChip, needle)
+}
+check('page keeps the governing meter', coveragePage, '8% left')
+check('page keeps the weekly meter', coveragePage, '40% left')
+check('page keeps the reported extra-usage balance', coveragePage, '$4.00')
+check('page keeps the other provider balance', coveragePage, '$18.40')
+check('page keeps the Codex reset panel', coveragePage, 'Check reset credits')
+check('page keeps banked reset copy', coveragePage, 'Banked reset credits')
+check('page renders the official coverage inventory', coveragePage, 'Official coverage')
+check('page says the coverage list was not probed', coveragePage, 'No account was probed.')
+check('page coverage search is labeled', coveragePage, 'Search official coverage')
+check('page coverage keeps inventory rows expandable', coveragePage, 'Amazon Bedrock')
+check('popover keeps the meter', coverageChip, '8% left')
+check('popover keeps the reported balance', coverageChip, '$4.00')
+check('popover keeps view-all', coverageChip, 'View all providers')
+nocheck('popover does not carry the full coverage inventory', coverageChip, 'Official coverage')
+nocheck('fresh page does not invent a stale warning', coveragePage, 'Stale: these figures are from the last successful read')
+nocheck('fresh popover does not invent a stale warning', coverageChip, 'Stale: these figures are from the last successful read')
 
 queryResult = { ...queryResult, isError: true }
-const staleDecision = renderPage()
-check('stale refresh is explicit on the decision', staleDecision, 'Stale: these figures are from the last successful read')
+const stalePage = renderPage()
+const staleChip = renderChip()
+check('stale refresh stays on the page without a decision card', stalePage, 'Stale: these figures are from the last successful read')
+check('stale refresh stays on the popover without a decision card', staleChip, 'Stale: these figures are from the last successful read')
+check('stale page keeps the existing refresh banner', stalePage, 'Could not refresh — showing default usage')
+check('stale chip keeps the not-refreshed summary', staleChip, 'not refreshed')
+for (const needle of ['data-next-request-decision', 'Next request', 'Low room on Codex']) {
+  nocheck(`stale page does not restore the next-request card (${needle})`, stalePage, needle)
+  nocheck(`stale popover does not restore the next-request card (${needle})`, staleChip, needle)
+}
 
 if (failures > 0) {
   throw new Error(`${failures} render assertion(s) failed`)

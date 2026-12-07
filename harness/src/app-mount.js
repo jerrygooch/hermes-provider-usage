@@ -172,14 +172,15 @@ function computeGeometry(containerId) {
     }
   }
   const decision = pick('[data-next-request-decision]')
-  if (decision) {
-    records.nextRequest = {
-      ...box(decision),
-      scrollWidth: decision.scrollWidth,
-      clientWidth: decision.clientWidth,
-      overflowX: decision.scrollWidth - decision.clientWidth
-    }
-  }
+  records.nextRequest = decision
+    ? {
+        ...box(decision),
+        scrollWidth: decision.scrollWidth,
+        clientWidth: decision.clientWidth,
+        overflowX: decision.scrollWidth - decision.clientWidth,
+        text: (decision.innerText || '').slice(0, 400)
+      }
+    : null
   // Theme vars actually in effect on the surface (proves real theme, and that
   // the accent/destructive tones resolved to the SDK's values).
   const cs = getComputedStyle(surfaceOf(target))
