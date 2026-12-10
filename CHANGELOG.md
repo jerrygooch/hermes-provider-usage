@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.0 — Google AI Ultra OAuth status and local 5h / 7d / 30d Hermes usage
+
+Recognizes Google AI Ultra OAuth (`google-ai-ultra` and its aliases) instead of showing it as an unknown custom provider.
+
+- **OAuth connection details**: reads non-secret account status via Hermes’s Google provider profile — connected email, device-bound ES256 DPoP badge, live 7-day OAuth grant expiry countdown (warning under 24 hours and on expiry), granted scopes, supported plan models, active 429 monthly-pool cooldowns, and direct manage links (`ai.dev/connect`, Google Account connections, Antigravity, AI Studio).
+- **Local Hermes usage windows**: aggregates read-only local `state.db` totals for Google AI Ultra across rolling **5-hour**, **7-day**, and **30-day** windows (requests, input/output/cached/thought tokens, cache hit rate, and 30-day per-model breakdown), labeled explicitly as this-device local accounting rather than Google’s upstream quota cap.
+- **Honest quota boundary**: Google does not yet expose a remaining-quota endpoint for third-party Google AI Ultra OAuth (`ai.dev/connect` notes a usage meter is coming soon). If Hermes or Google later exposes a real upstream snapshot, its windows render automatically alongside these panels.
+
 ## 0.11.1 — remove the Next request card
 
 The status-bar popover and full page show the provider’s own meters, balances and reset times without repeating them as routing advice. The searchable provider inventory is unchanged.

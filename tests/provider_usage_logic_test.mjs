@@ -49,7 +49,7 @@ await mod.link(specifier => {
 })
 await mod.evaluate()
 
-const { compactFundingSummary, coverageInventory, fundingState, governingWindows, mergeOpenCodeRows, providerScopeKey, providerUsageQueryKey, statusFundingSummary } = mod.namespace
+const { compactFundingSummary, compactProviderLabel, coverageInventory, fundingState, governingWindows, mergeOpenCodeRows, normaliseProvider, providerScopeKey, providerUsageQueryKey, statusFundingSummary } = mod.namespace
 const window = (label, remaining) => ({ label, remaining_percent: remaining, used_percent: 100 - remaining })
 const codex = {
   id: 'openai-codex',
@@ -200,3 +200,64 @@ if (readyCoverage.state !== 'ready' || readyCoverage.probed !== false || readyCo
 const brokenCoverage = coverageInventory({ official_coverage: { ok: true } })
 if (brokenCoverage.state !== 'unknown') throw new Error('missing lists must not become an empty inventory')
 console.log('coverage_inventory_suite=PASS')
+
+// Google AI Ultra OAuth normalization, compact label, and chip summary cases
+for (const alias of ['google-ai-ultra', 'custom:google-ai-ultra', 'google-account', 'solstice', 'solstice-oauth']) {
+  if (normaliseProvider(alias) !== 'google-ai-ultra') throw new Error(`Alias failed: ${alias}`)
+}
+if (compactProviderLabel({ id: 'google-ai-ultra', label: 'Google AI Ultra' }) !== 'Google Ultra') {
+  throw new Error('Google AI Ultra compact label mismatch')
+}
+const ultraBase = {
+  id: 'google-ai-ultra',
+  label: 'Google AI Ultra',
+  available: true,
+  plan: 'Google AI Ultra plan',
+  limits: [],
+  balances: [],
+  oauth_session: {
+    connected: true,
+    expired: false,
+    email: 'alice@example.com',
+    session_expires_at: new Date(Date.now() + 5 * 86400 * 1000).toISOString(),
+    dpop_bound: true,
+    cooldown_reset_at: null
+  },
+  local_usage: {
+    windows: [
+      { id: 'five_hour', label: 'Last 5 hours', requests: 12, total_tokens: 250000 },
+      { id: 'weekly', label: 'Last 7 days', requests: 12, total_tokens: 250000 },
+      { id: 'monthly', label: 'Last 30 days', requests: 12, total_tokens: 1500000 }
+    ]
+  }
+}
+if (compactFundingSummary(ultraBase, 'gemini-4-neon') !== 'Local 30d 1.5M') {
+  throw new Error(`Expected Local 30d 1.5M, got ${compactFundingSummary(ultraBase, 'gemini-4-neon')}`)
+}
+const ultraIdle = { ...ultraBase, local_usage: { windows: [{ id: 'monthly', requests: 0, total_tokens: 0 }] } }
+if (compactFundingSummary(ultraIdle, 'gemini-4-neon') !== 'Connected · no API meter') {
+  throw new Error(`Expected Connected · no API meter, got ${compactFundingSummary(ultraIdle, 'gemini-4-neon')}`)
+}
+const ultraExpiringSoon = {
+  ...ultraBase,
+  oauth_session: { ...ultraBase.oauth_session, session_expires_at: new Date(Date.now() + 4 * 3600 * 1000).toISOString() }
+}
+if (!compactFundingSummary(ultraExpiringSoon, 'gemini-4-neon').startsWith('Re-sign in ')) {
+  throw new Error(`Expected Re-sign in warning, got ${compactFundingSummary(ultraExpiringSoon, 'gemini-4-neon')}`)
+}
+const ultraExpired = {
+  ...ultraBase,
+  available: false,
+  oauth_session: { ...ultraBase.oauth_session, connected: false, expired: true }
+}
+if (compactFundingSummary(ultraExpired, 'gemini-4-neon') !== 'Sign-in expired') {
+  throw new Error(`Expected Sign-in expired, got ${compactFundingSummary(ultraExpired, 'gemini-4-neon')}`)
+}
+const ultraFutureMeter = {
+  ...ultraBase,
+  limits: [{ id: 'monthly', label: 'Monthly', windows: [window('Monthly', 82)] }]
+}
+if (compactFundingSummary(ultraFutureMeter, 'gemini-4-neon') !== 'mo 82%') {
+  throw new Error(`Expected future upstream meter mo 82%, got ${compactFundingSummary(ultraFutureMeter, 'gemini-4-neon')}`)
+}
+console.log('google_ai_ultra_suite=PASS')

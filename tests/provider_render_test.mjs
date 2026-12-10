@@ -793,6 +793,82 @@ for (const needle of ['data-next-request-decision', 'Next request', 'Low room on
   nocheck(`stale popover does not restore the next-request card (${needle})`, staleChip, needle)
 }
 
+// Google AI Ultra OAuth connection + local Hermes usage windows render cleanly
+world.model = 'gemini-4-neon'
+seedProvider('default', 'google-ai-ultra')
+queryResult = {
+  isLoading: false,
+  isError: false,
+  isFetching: false,
+  error: null,
+  refetch: () => {},
+  data: {
+    version: 1,
+    account_profile: 'default',
+    active: { provider: 'google-ai-ultra', model: 'gemini-4-neon' },
+    fetched_at: '2026-12-10T04:40:00Z',
+    providers: [
+      {
+        id: 'google-ai-ultra',
+        label: 'Google AI Ultra',
+        available: true,
+        configured: true,
+        plan: 'Google AI Ultra plan',
+        limits: [],
+        balances: [],
+        manage_links: [
+          { label: 'Google AI Ultra guide', product: 'Third-party pilot & allowance', kind: 'subscription', url: 'https://ai.dev/connect' }
+        ],
+        oauth_session: {
+          connected: true,
+          expired: false,
+          email: 'alice@example.com',
+          account_count: 1,
+          session_expires_at: new Date(Date.now() + 5 * 86400 * 1000).toISOString(),
+          dpop_bound: true,
+          storage_backend: 'file',
+          inherited_from_default: false,
+          scopes: ['generative-language.peruserquota', 'email'],
+          supported_models: ['gemini-4-hydrogen', 'gemini-4-neon'],
+          quota_api_status: 'Google does not expose a remaining-quota endpoint for third-party Google AI Ultra OAuth yet (ai.dev/connect notes a usage meter is coming soon).',
+          terms_notice: 'Unpaid Services Terms apply.',
+          cooldown_reset_at: null
+        },
+        local_usage: {
+          source: 'local_state_db',
+          scope_note: 'Tracked on this Hermes device only.',
+          windows: [
+            { id: 'five_hour', label: 'Last 5 hours', short_label: '5h', requests: 12, input_tokens: 400000, output_tokens: 15000, cache_read_tokens: 800000, reasoning_tokens: 5000, total_tokens: 1215000, hit_rate: 0.6667 },
+            { id: 'weekly', label: 'Last 7 days', short_label: '7d', requests: 34, input_tokens: 1200000, output_tokens: 40000, cache_read_tokens: 2400000, reasoning_tokens: 12000, total_tokens: 3640000, hit_rate: 0.6667 },
+            { id: 'monthly', label: 'Last 30 days', short_label: '30d', requests: 69, input_tokens: 5550000, output_tokens: 51000, cache_read_tokens: 6230000, reasoning_tokens: 24900, total_tokens: 11831000, hit_rate: 0.5288 }
+          ],
+          models_30d: [
+            { model: 'gemini-4-neon', requests: 62, total_tokens: 10789000 },
+            { model: 'gemini-4-hydrogen', requests: 7, total_tokens: 1042000 }
+          ]
+        }
+      }
+    ]
+  }
+}
+const ultraPage = renderPage()
+const ultraChip = renderChip()
+check('google ultra page renders Google OAuth connected headline', ultraPage, 'Google OAuth connected')
+check('google ultra page renders OAuth connection panel', ultraPage, 'OAuth connection')
+check('google ultra page shows connected email', ultraPage, 'alice@example.com')
+check('google ultra page shows DPoP bound badge', ultraPage, 'DPoP bound')
+check('google ultra page shows 7-day grant expiry', ultraPage, '7-day grant')
+check('google ultra page shows supported models', ultraPage, 'gemini-4-hydrogen, gemini-4-neon')
+check('google ultra page renders Local Hermes usage panel', ultraPage, 'Local Hermes usage')
+check('google ultra page renders Last 5 hours window', ultraPage, 'Last 5 hours')
+check('google ultra page renders Last 7 days window', ultraPage, 'Last 7 days')
+check('google ultra page renders Last 30 days window', ultraPage, 'Last 30 days')
+check('google ultra page renders 30-day model breakdown', ultraPage, '30-day local models')
+check('google ultra chip renders Local 30d summary', ultraChip, 'Local 30d 11.8M')
+check('google ultra popover renders OAuth connection panel', ultraChip, 'OAuth connection')
+check('google ultra popover renders Local Hermes usage panel', ultraChip, 'Local Hermes usage')
+nocheck('google ultra popover suppresses generic empty text', ultraChip, 'No usage windows or balance are reported for this provider.')
+
 if (failures > 0) {
   throw new Error(`${failures} render assertion(s) failed`)
 }

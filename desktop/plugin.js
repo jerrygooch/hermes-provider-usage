@@ -40,6 +40,7 @@ function normaliseProvider(value) {
   const text = String(value || '').trim().toLowerCase()
   if (text === 'codex') return 'openai-codex'
   if (text === 'supergrok' || text === 'grok-oauth') return 'xai-oauth'
+  if (text === 'google-ai-ultra' || text === 'custom:google-ai-ultra' || text === 'google-account' || text === 'solstice' || text === 'solstice-oauth') return 'google-ai-ultra'
   if (text === 'claude') return 'anthropic'
   if (text === 'nous-portal') return 'nous'
   if (text === 'ollama-cloud' || text === 'ollama_cloud') return 'ollama-cloud'
@@ -462,6 +463,7 @@ function compactProviderLabel(row) {
   const labels = {
     'openai-codex': 'Codex',
     'xai-oauth': 'Grok',
+    'google-ai-ultra': 'Google Ultra',
     openrouter: 'OpenRouter',
     deepseek: 'DeepSeek',
     'opencode-go': 'OpenCode',
@@ -592,7 +594,31 @@ function rowHasFunding(row) {
   if (Array.isArray(row?.limits) && row.limits.some(limit => Array.isArray(limit?.windows) && limit.windows.length > 0)) return true
   if (row?.key_usage && typeof row.key_usage === 'object') return true
   if (row?.activity && typeof row.activity === 'object') return true
+  if (row?.oauth_session && typeof row.oauth_session === 'object') return true
+  if (row?.local_usage && typeof row.local_usage === 'object') return true
   return false
+}
+
+function googleUltraChipSummary(row) {
+  const session = row?.oauth_session
+  if (session?.cooldown_reset_at) {
+    const wait = formatCountdown(session.cooldown_reset_at)
+    return wait ? `Limit · ${wait}` : 'Monthly limit hit'
+  }
+  if (session?.expired) return 'Sign-in expired'
+  if (!row?.available) return 'limited data'
+  if (session?.session_expires_at) {
+    const expiryMs = new Date(session.session_expires_at).getTime() - Date.now()
+    if (Number.isFinite(expiryMs) && expiryMs > 0 && expiryMs < 24 * 3600 * 1000) {
+      const left = formatCountdown(session.session_expires_at)
+      if (left) return `Re-sign in ${left}`
+    }
+  }
+  const windows = Array.isArray(row?.local_usage?.windows) ? row.local_usage.windows : []
+  const monthly = windows.find(entry => entry?.id === 'monthly') || windows[windows.length - 1]
+  const tokens = finiteNumber(monthly?.total_tokens)
+  if (tokens != null && tokens > 0) return `Local 30d ${formatTokens(tokens)}`
+  return 'Connected · no API meter'
 }
 
 function compactFundingSummary(row, model) {
@@ -620,6 +646,7 @@ function compactFundingSummary(row, model) {
       .join(' · ')
   }
   if (row?.id === 'opencode-zen') return 'Zen balance unavailable'
+  if (row?.id === 'google-ai-ultra') return googleUltraChipSummary(row)
   if (state.balance) return money(state.balance)
   if (row?.available && row?.details?.[0]) return String(row.details[0]).slice(0, 24)
   return row?.available ? 'available' : 'limited data'
@@ -1482,6 +1509,194 @@ function KeyUsagePanel({ keyUsage, compact = false }) {
   })
 }
 
+function OAuthSessionPanel({ session, compact = false }) {
+  if (!session || typeof session !== 'object') return null
+  const expiryIso = session.session_expires_at || null
+  const expiryCountdown = expiryIso ? formatCountdown(expiryIso) : null
+  const expiryWhen = expiryIso ? formatWhen(expiryIso) : null
+  const expiryMs = expiryIso ? new Date(expiryIso).getTime() - Date.now() : NaN
+  const expiringSoon = Number.isFinite(expiryMs) && expiryMs > 0 && expiryMs < 24 * 3600 * 1000
+  const expiryText = session.expired
+    ? 'Expired — re-sign in required'
+    : expiryCountdown && expiryWhen
+      ? `Expires in ${expiryCountdown} · ${expiryWhen}`
+      : expiryWhen || '7-day consent window'
+  const cooldownIso = session.cooldown_reset_at || null
+  const cooldownCountdown = cooldownIso ? formatCountdown(cooldownIso) : null
+  const cooldownWhen = cooldownIso ? formatWhen(cooldownIso) : null
+  const aside = session.expired
+    ? 'Sign-in expired'
+    : session.dpop_bound
+      ? 'DPoP bound'
+      : session.connected ? 'Connected' : 'Signed out'
+  const scopes = Array.isArray(session.scopes) ? session.scopes.filter(Boolean) : []
+  const models = Array.isArray(session.supported_models) ? session.supported_models.filter(Boolean) : []
+
+  return jsxs('div', {
+    'data-oauth-session': 'true',
+    style: { display: 'grid', gap: compact ? 6 : 7, paddingTop: compact ? 11 : 10, borderTop: HAIRLINE },
+    children: [
+      jsx(SectionTitle, { aside, children: 'OAuth connection' }, 'title'),
+      session.email
+        ? jsxs('div', {
+            style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+            children: [
+              jsx('span', { style: { ...textSecondary, fontSize: compact ? 10.5 : 11, fontWeight: 550 }, children: 'Account' }, 'label'),
+              jsx('span', {
+                style: { ...textPrimary, fontSize: compact ? 10.5 : 11, overflowWrap: 'anywhere' },
+                children: session.account_count > 1 ? `${session.email} (+${session.account_count - 1})` : session.email
+              }, 'email')
+            ]
+          }, 'account')
+        : null,
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+        children: [
+          jsx('span', { style: { ...textSecondary, fontSize: compact ? 10.5 : 11, fontWeight: 550 }, children: '7-day grant' }, 'label'),
+          jsx('span', {
+            style: {
+              fontSize: compact ? 10.5 : 11,
+              fontVariantNumeric: 'tabular-nums',
+              overflowWrap: 'anywhere',
+              color: session.expired ? 'var(--dt-destructive)' : expiringSoon ? 'var(--ui-orange)' : 'var(--ui-text-primary)'
+            },
+            children: expiryText
+          }, 'expiry')
+        ]
+      }, 'grant'),
+      cooldownIso
+        ? jsxs('div', {
+            style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+            children: [
+              jsx('span', { style: { fontSize: compact ? 10.5 : 11, fontWeight: 550, color: 'var(--ui-orange)' }, children: 'Monthly pool cooldown' }, 'label'),
+              jsx('span', {
+                style: { fontSize: compact ? 10.5 : 11, fontVariantNumeric: 'tabular-nums', color: 'var(--ui-orange)', overflowWrap: 'anywhere' },
+                children: cooldownCountdown && cooldownWhen ? `Resets in ${cooldownCountdown} · ${cooldownWhen}` : (cooldownWhen || 'Active')
+              }, 'cooldown')
+            ]
+          }, 'cooldown')
+        : null,
+      session.quota_api_status
+        ? jsx('span', {
+            style: { ...textSecondary, fontSize: compact ? 10 : 10.5, lineHeight: 1.45, overflowWrap: 'anywhere' },
+            children: session.quota_api_status
+          }, 'quota-status')
+        : null,
+      !compact && models.length > 0
+        ? jsxs('div', {
+            style: { display: 'grid', gap: 2 },
+            children: [
+              jsx('span', { style: { ...textSecondary, fontSize: 10, fontWeight: 550 }, children: 'Supported plan models' }, 'models-label'),
+              jsx('span', { style: { ...textSecondary, fontSize: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }, children: models.join(', ') }, 'models-list')
+            ]
+          }, 'models')
+        : null,
+      !compact && scopes.length > 0
+        ? jsx('span', {
+            style: { ...textSecondary, fontSize: 10, lineHeight: 1.45, overflowWrap: 'anywhere' },
+            children: `Scopes: ${scopes.join(', ')}${session.storage_backend ? ` · stored in ${session.storage_backend}` : ''}${session.inherited_from_default ? ' · inherited from default profile' : ''}`
+          }, 'scopes')
+        : null,
+      !compact && session.terms_notice
+        ? jsx('span', {
+            style: { ...textSecondary, fontSize: 10, lineHeight: 1.45, overflowWrap: 'anywhere' },
+            children: session.terms_notice
+          }, 'terms')
+        : null
+    ]
+  })
+}
+
+function LocalUsagePanel({ localUsage, compact = false }) {
+  if (!localUsage || !Array.isArray(localUsage.windows) || localUsage.windows.length === 0) return null
+  const windows = localUsage.windows.filter(entry => entry && typeof entry === 'object')
+  if (windows.length === 0) return null
+  const models = Array.isArray(localUsage.models_30d) ? localUsage.models_30d.filter(entry => entry && entry.model) : []
+  const visibleModels = compact ? models.slice(0, 3) : models
+
+  return jsxs('div', {
+    'data-local-usage': 'true',
+    style: { display: 'grid', gap: compact ? 7 : 8, paddingTop: compact ? 11 : 10, borderTop: HAIRLINE },
+    children: [
+      jsx(SectionTitle, { aside: 'this device · state.db', children: 'Local Hermes usage' }, 'title'),
+      jsx('div', {
+        style: { display: 'grid', gap: compact ? 6 : 7 },
+        children: windows.map((win) => {
+          const reqs = Number(win.requests) || 0
+          const total = Number(win.total_tokens) || 0
+          const hitRate = finiteNumber(win.hit_rate)
+          const headline = reqs > 0 || total > 0
+            ? [
+                reqs > 0 ? `${reqs.toLocaleString()} ${reqs === 1 ? 'req' : 'reqs'}` : null,
+                total > 0 ? `${formatTokens(total)} tok` : null
+              ].filter(Boolean).join(' · ')
+            : 'No local activity'
+          const detail = total > 0
+            ? [
+                Number(win.input_tokens) > 0 ? `${formatTokens(win.input_tokens)} in` : null,
+                Number(win.output_tokens) > 0 ? `${formatTokens(win.output_tokens)} out` : null,
+                Number(win.cache_read_tokens) > 0
+                  ? `${formatTokens(win.cache_read_tokens)} cached${hitRate != null ? ` (${Math.round(hitRate * 100)}%)` : ''}`
+                  : null,
+                Number(win.reasoning_tokens) > 0 ? `${formatTokens(win.reasoning_tokens)} thought` : null
+              ].filter(Boolean).join(' · ')
+            : null
+          return jsxs('div', {
+            style: { display: 'grid', gap: 2 },
+            children: [
+              jsxs('div', {
+                style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+                children: [
+                  jsx('span', { style: { ...textSecondary, fontSize: compact ? 10.5 : 11, fontWeight: 550 }, children: win.label || win.short_label || 'Window' }, 'label'),
+                  jsx('span', {
+                    style: {
+                      fontSize: compact ? 10.5 : 11,
+                      fontWeight: total > 0 ? 600 : 400,
+                      fontVariantNumeric: 'tabular-nums',
+                      color: total > 0 ? 'var(--ui-text-primary)' : 'var(--ui-text-secondary)'
+                    },
+                    children: headline
+                  }, 'value')
+                ]
+              }, 'row'),
+              detail
+                ? jsx('span', {
+                    style: { ...textSecondary, fontSize: compact ? 9.5 : 10, lineHeight: 1.4, fontVariantNumeric: 'tabular-nums', overflowWrap: 'anywhere' },
+                    children: detail
+                  }, 'detail')
+                : null
+            ]
+          }, `local-win-${win.id || win.label}`)
+        })
+      }, 'windows'),
+      visibleModels.length > 0
+        ? jsxs('div', {
+            style: { display: 'grid', gap: 4, paddingTop: 6, borderTop: HAIRLINE },
+            children: [
+              jsx('span', { style: { ...textSecondary, fontSize: 9.5, textTransform: 'uppercase', letterSpacing: '0.06em' }, children: '30-day local models' }, 'models-heading'),
+              ...visibleModels.map((entry) => jsxs('div', {
+                style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+                children: [
+                  jsx('span', { style: { ...textSecondary, fontSize: compact ? 10 : 10.5, overflowWrap: 'anywhere' }, children: entry.model }, 'name'),
+                  jsx('span', {
+                    style: { ...textPrimary, fontSize: compact ? 10 : 10.5, fontVariantNumeric: 'tabular-nums' },
+                    children: `${Number(entry.requests || 0).toLocaleString()} reqs · ${formatTokens(entry.total_tokens || 0)} tok`
+                  }, 'stats')
+                ]
+              }, `local-model-${entry.model}`))
+            ]
+          }, 'models')
+        : null,
+      localUsage.scope_note
+        ? jsx('span', {
+            style: { ...textSecondary, fontSize: compact ? 9.5 : 10, lineHeight: 1.45, overflowWrap: 'anywhere' },
+            children: localUsage.scope_note
+          }, 'scope-note')
+        : null
+    ]
+  })
+}
+
 function messageRange(value) {
   if (!Array.isArray(value) || value.length === 0) return null
   const numbers = value.map(Number).filter(Number.isFinite)
@@ -1520,7 +1735,8 @@ function ModelAccess({ row }) {
 }
 
 function ProviderNotes({ row, complete = false }) {
-  const details = cleanDetails(row)
+  const hasOAuthPanel = Boolean(row?.oauth_session && typeof row.oauth_session === 'object')
+  const details = hasOAuthPanel ? [] : cleanDetails(row)
   const renewalAt = row?.renewal_at || row?.subscription?.renewal_at || null
   const creditStatus = row?.credit_status
   const spendControl = row?.spend_control
@@ -1535,7 +1751,7 @@ function ProviderNotes({ row, complete = false }) {
   const facts = [
     renewalAt
       ? `Subscription renews ${new Date(renewalAt).toLocaleString()}`
-      : complete && row?.plan && (!row?.definition || hasBillingMetadata) ? 'Subscription renewal date is not exposed by this provider.' : null,
+      : complete && row?.plan && !hasOAuthPanel && (!row?.definition || hasBillingMetadata) ? 'Subscription renewal date is not exposed by this provider.' : null,
     creditStatus?.unlimited
       ? 'Extra usage is unlimited.'
       : creditStatus
@@ -1725,6 +1941,8 @@ function AllProviderMetrics({ row, complete = false }) {
           })
         : null,
       jsx(ModelAccess, { row }),
+      jsx(OAuthSessionPanel, { session: row?.oauth_session, compact: !complete }),
+      jsx(LocalUsagePanel, { localUsage: row?.local_usage, compact: !complete }),
       jsx(ProviderNotes, { row, complete }),
       jsx(KeyUsagePanel, { keyUsage: row?.key_usage }),
       jsx(ActivityPanel, { activity: row?.activity }),
@@ -1992,13 +2210,16 @@ function ActiveProvider({ row, model, ctx, profile }) {
   const state = fundingState(row, model)
   const plan = row?.plan || (state.kind === 'balance' ? 'API credits' : 'Account usage')
   const codexFallback = row?.id === 'openai-codex' && state.kind === 'balance' && state.fallback
+  const googleUltraNoMeter = row?.id === 'google-ai-ultra' && state.kind !== 'subscription' && state.kind !== 'balance'
   const fundingHeadline = codexFallback
     ? 'Subscription allowance exhausted'
     : state.kind === 'balance'
       ? money(state.balance)
       : state.kind === 'subscription'
         ? compactFundingSummary(row, model)
-        : row?.available ? 'Account connected' : 'Usage unavailable'
+        : googleUltraNoMeter
+          ? (row?.oauth_session?.expired ? 'Sign-in expired' : row?.available ? 'Google OAuth connected' : 'Usage unavailable')
+          : row?.available ? 'Account connected' : 'Usage unavailable'
   const fundingDetail = codexFallback
     ? `${money(state.balance)} extra usage available for the next request`
     : state.kind === 'subscription'
@@ -2009,7 +2230,9 @@ function ActiveProvider({ row, model, ctx, profile }) {
         ? row?.definition
           ? `${plan} · read-only definition`
           : 'Requests are billed from this provider balance.'
-        : row?.unavailable_reason || 'No usage data is exposed.'
+        : googleUltraNoMeter && row?.available
+          ? 'Shared monthly third-party pilot pool · no upstream quota API yet'
+          : row?.unavailable_reason || 'No usage data is exposed.'
 
   return jsxs('section', {
     'aria-labelledby': 'provider-usage-active-heading',
@@ -2470,7 +2693,13 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, s
           row?.key_usage
             ? jsx(KeyUsagePanel, { keyUsage: row.key_usage, compact: true }, 'key-usage')
             : null,
-          !codexFallback && limitWindows.length === 0 && !balance && !row?.activity
+          row?.oauth_session
+            ? jsx(OAuthSessionPanel, { session: row.oauth_session, compact: true }, 'oauth-session')
+            : null,
+          row?.local_usage
+            ? jsx(LocalUsagePanel, { localUsage: row.local_usage, compact: true }, 'local-usage')
+            : null,
+          !codexFallback && limitWindows.length === 0 && !balance && !row?.activity && !row?.oauth_session && !row?.local_usage
             ? jsx('span', { style: { ...textSecondary, fontSize: 11, lineHeight: 1.5 }, children: row?.available ? 'No usage windows or balance are reported for this provider.' : (row?.unavailable_reason || 'Usage unavailable.') }, 'empty')
             : null,
           row?.activity
@@ -3337,7 +3566,7 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
   })
 }
 
-export { CatalogSection, SettingsSection, ConnectionCard, ConnectionCardsSection, DefinitionBadge, DefinitionPanel, RunningAgentsFooter, RunningAgentsSection, activeSourceId, catalogSetupText, compactFundingSummary, connectionSetupText, connectionStateMeta, coverageInventory, eventOwns, fundingState, governingWindows, isBackendNotEnabled, mergeOpenCodeRows, normaliseRunningAgents, profileScope, providerFromPayload, providerScopeKey, providerUsageQueryKey, rememberProvider, rememberedProvider, rememberedSessionProvider, resolveUsageScope, runningAgentAccount, runningAgentGroups, runningAgentProvider, runningAgentTotal, runningAgentsQueryKey, sharedPoolUsage, shouldEnterProfileSwitch, shouldSettleProfileSwitch, statusFundingSummary }
+export { CatalogSection, SettingsSection, ConnectionCard, ConnectionCardsSection, DefinitionBadge, DefinitionPanel, LocalUsagePanel, OAuthSessionPanel, RunningAgentsFooter, RunningAgentsSection, activeSourceId, catalogSetupText, compactFundingSummary, compactProviderLabel, connectionSetupText, connectionStateMeta, coverageInventory, eventOwns, fundingState, googleUltraChipSummary, governingWindows, isBackendNotEnabled, mergeOpenCodeRows, normaliseProvider, normaliseRunningAgents, profileScope, providerFromPayload, providerScopeKey, providerUsageQueryKey, rememberProvider, rememberedProvider, rememberedSessionProvider, resolveUsageScope, runningAgentAccount, runningAgentGroups, runningAgentProvider, runningAgentTotal, runningAgentsQueryKey, sharedPoolUsage, shouldEnterProfileSwitch, shouldSettleProfileSwitch, statusFundingSummary }
 
 export default {
   id: 'jg-provider-usage',

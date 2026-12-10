@@ -40,15 +40,16 @@ _PROVIDER_LABELS = {
     "openrouter": "OpenRouter",
     "deepseek": "DeepSeek",
     "xai-oauth": "SuperGrok / xAI OAuth",
+    "google-ai-ultra": "Google AI Ultra",
     "nous": "Nous Portal",
     "openai-api": "OpenAI API",
     "opencode-go": "OpenCode",
     "opencode-zen": "OpenCode",
     "ollama-cloud": "Ollama Cloud",
 }
-_SUPPORTED = {"openai-codex", "openrouter", "deepseek", "xai-oauth", "nous", "anthropic", "opencode-go", "opencode-zen", "ollama-cloud"}
+_SUPPORTED = {"openai-codex", "openrouter", "deepseek", "xai-oauth", "google-ai-ultra", "nous", "anthropic", "opencode-go", "opencode-zen", "ollama-cloud"}
 # Signed in through Hermes, never through an env key: presence comes from core status.
-_OAUTH_ONLY_PROVIDERS = frozenset({"xai-oauth"})
+_OAUTH_ONLY_PROVIDERS = frozenset({"xai-oauth", "google-ai-ultra"})
 # Code-owned official account-management landings. These are external links
 # only: opening one never changes a plan, payment method, or credential from
 # this plugin. Subscription and API products are deliberately separate even
@@ -74,6 +75,18 @@ _MANAGE_LINKS: dict[str, tuple[dict[str, str], ...]] = {
     "gemini": (
         {"label": "Manage account", "product": "Google AI Studio", "kind": "api",
          "url": "https://aistudio.google.com/"},
+    ),
+    "google-ai-ultra": (
+        {"label": "Google AI Ultra guide", "product": "Third-party pilot & allowance", "kind": "subscription",
+         "url": "https://ai.dev/connect"},
+        {"label": "Google Account connections", "product": "Connected apps & revoke", "kind": "account",
+         "url": "https://myaccount.google.com/connections"},
+        {"label": "Google Antigravity", "product": "Weekly Ultra limits", "kind": "subscription",
+         "url": "https://antigravity.google/"},
+        {"label": "Claim API credits", "product": "Google AI Studio plans", "kind": "api",
+         "url": "https://aistudio.google.com/docs/google-ai-plans"},
+        {"label": "Gemini API key", "product": "Google AI Studio", "kind": "api",
+         "url": "https://aistudio.google.com/apikey"},
     ),
     "zai": (
         {"label": "Manage account", "product": "Z.ai Coding Plan", "kind": "subscription",
@@ -200,9 +213,10 @@ _CONNECTION_CARDS = (
                 "mode": "api",
                 "detail": (
                     "Every key belongs to a Google Cloud project. Rate limits are enforced per project "
-                    "(RPM, TPM, RPD), not per key. Google AI Pro/Ultra subscription benefits apply in "
-                    "the AI Studio web UI only; direct Gemini API use is billed separately through "
-                    "the linked Cloud Billing account."
+                    "(RPM, TPM, RPD), not per key. Direct Gemini API keys are billed separately through "
+                    "the linked Cloud Billing account; personal Google AI Pro/Ultra subscribers can "
+                    "separately sign in via Google AI Ultra OAuth (google-ai-ultra) for the third-party "
+                    "pilot monthly pool."
                 ),
                 "docs_url": "https://ai.google.dev/gemini-api/docs/google-ai-plans",
             },
@@ -305,6 +319,11 @@ _ALIASES = {
     "xai-oauth": "xai-oauth",
     "supergrok": "xai-oauth",
     "grok-oauth": "xai-oauth",
+    "google-ai-ultra": "google-ai-ultra",
+    "custom:google-ai-ultra": "google-ai-ultra",
+    "google-account": "google-ai-ultra",
+    "solstice": "google-ai-ultra",
+    "solstice-oauth": "google-ai-ultra",
     "openrouter": "openrouter",
     "deepseek": "deepseek",
     "anthropic": "anthropic",
@@ -421,7 +440,7 @@ def _base(provider: str, *, title: str, source: str, plan: Optional[str] = None)
         "label": _PROVIDER_LABELS.get(provider, provider),
         "available": False,
         "configured": True,
-        "capability": "usage" if provider in {"openai-codex", "anthropic", "xai-oauth", "opencode-go", "ollama-cloud", "arcee"} else "balance",
+        "capability": "usage" if provider in {"openai-codex", "anthropic", "xai-oauth", "google-ai-ultra", "opencode-go", "ollama-cloud", "arcee"} else "balance",
         "source": source,
         "fetched_at": _now(),
         "title": title,
@@ -664,9 +683,82 @@ def _xai_auth_status_fn() -> Any:
         return None
 
 
+def _google_ai_ultra_profile() -> Any:
+    """Public Google AI Ultra provider profile when the official google plugin is installed."""
+    try:
+        from providers import get_provider_profile
+
+        return get_provider_profile("google-ai-ultra")
+    except Exception:
+        return None
+
+
+def _short_google_scope(scope: Any) -> str:
+    text = str(scope or "").strip()
+    if not text:
+        return ""
+    for prefix in (
+        "https://www.googleapis.com/auth/userinfo.",
+        "https://www.googleapis.com/auth/",
+    ):
+        if text.startswith(prefix):
+            return text[len(prefix):]
+    return text
+
+
+def _google_ai_ultra_status() -> Optional[dict[str, Any]]:
+    """Network-free, non-secret Google AI Ultra OAuth connection status via ProviderProfile.account_status."""
+    profile = _google_ai_ultra_profile()
+    status_fn = getattr(profile, "account_status", None) if profile is not None else None
+    if not callable(status_fn):
+        return None
+    try:
+        raw = status_fn()
+    except Exception:
+        log.debug("Google AI Ultra account_status probe failed", exc_info=True)
+        return None
+    if not isinstance(raw, dict):
+        return None
+    accounts = raw.get("accounts") if isinstance(raw.get("accounts"), list) else []
+    active_sub = str(raw.get("sub") or "").strip()
+    active_account = next(
+        (entry for entry in accounts if isinstance(entry, dict) and active_sub and str(entry.get("sub") or "").strip() == active_sub),
+        accounts[0] if accounts and isinstance(accounts[0], dict) else {},
+    )
+    raw_scopes = active_account.get("granted_scopes") if isinstance(active_account, dict) else None
+    scopes: list[str] = []
+    if isinstance(raw_scopes, (list, tuple)):
+        for scope in raw_scopes:
+            short = _short_google_scope(scope)
+            if short and short not in scopes:
+                scopes.append(short)
+    fallback_models = getattr(profile, "fallback_models", ()) or ()
+    supported_models = [str(m).strip() for m in fallback_models if str(m).strip()]
+    return {
+        "logged_in": bool(raw.get("logged_in")),
+        "expired": bool(raw.get("expired")),
+        "email": str(raw.get("account_email") or raw.get("email") or "").strip() or None,
+        "access_expires_at": _datetime(raw.get("expires_at")),
+        "session_expires_at": _datetime(raw.get("refresh_token_expires_at")),
+        "has_refresh_token": bool(raw.get("has_refresh_token")),
+        "dpop_bound": bool(active_account.get("has_dpop_key")) if isinstance(active_account, dict) else False,
+        "storage_backend": str(raw.get("storage_backend") or "").strip() or None,
+        "inherited_from_default": bool(raw.get("inherited_from_default")),
+        "account_count": len(accounts) if accounts else (1 if raw.get("logged_in") else 0),
+        "scopes": scopes,
+        "supported_models": supported_models,
+    }
+
+
 def _oauth_presence(provider: str) -> Optional[tuple[bool, str, bool]]:
     if provider not in _OAUTH_ONLY_PROVIDERS:
         return None
+    if provider == "google-ai-ultra":
+        status = _google_ai_ultra_status()
+        if status is None:
+            return None
+        signed_in = bool(status.get("logged_in"))
+        return signed_in, "oauth" if signed_in else "none", True
     status_fn = _xai_auth_status_fn() if provider == "xai-oauth" else None
     if status_fn is None:
         return None
@@ -2100,7 +2192,7 @@ def _direct_ollama_cloud() -> Optional[dict[str, Any]]:
 
 _DEFINITION_SCHEMA = "hermes.provider-usage.definition/1"
 _DEFINITION_APPROVAL_SCHEMA = "hermes.provider-usage.approvals/1"
-_PLUGIN_VERSION = "0.11.1"
+_PLUGIN_VERSION = "0.12.0"
 #: Wall-clock budget for one /overview fan-out. The desktop aborts a plugin request at
 #: 25s and then renders "Usage unavailable" with no row at all, so the backend must
 #: answer inside that cap even when a provider hangs: unfinished providers become
@@ -4113,6 +4205,273 @@ def _fetch_anthropic() -> dict[str, Any]:
     return _serialize_snapshot(snapshot)
 
 
+# --- Google AI Ultra OAuth (non-secret status + local state.db ledger) ------------------
+_GOOGLE_AI_ULTRA_SLUGS = ("google-ai-ultra", "google-account", "solstice", "solstice-oauth")
+_GOOGLE_AI_ULTRA_POOL_NOTE = (
+    "Shared monthly third-party pilot pool (through Jan 9, 2027)"
+)
+_GOOGLE_AI_ULTRA_QUOTA_API_STATUS = (
+    "Google does not expose a remaining-quota endpoint for third-party Google AI Ultra OAuth "
+    "yet (ai.dev/connect notes a usage meter is coming soon). This sign-in draws from a separate "
+    "added monthly third-party pilot pool; 5-hour and weekly limits apply in Google Antigravity, "
+    "not this OAuth scope."
+)
+_GOOGLE_AI_ULTRA_TERMS_NOTE = (
+    "Unpaid Services Terms: prompts, code context, tool calls, and outputs may be logged to "
+    "improve Google products and models."
+)
+
+
+def _google_ai_ultra_cooldown_reset_at() -> Optional[str]:
+    """Read-only check of an in-process 429 monthly-allowance cooldown, if any."""
+    profile = _google_ai_ultra_profile()
+    if profile is None:
+        return None
+    pkg = type(profile).__module__.rsplit(".", 1)[0]
+    error_mod = sys.modules.get(f"{pkg}.error_policy")
+    tracker = getattr(error_mod, "DEFAULT_COOLDOWN_TRACKER", None) if error_mod is not None else None
+    if tracker is None:
+        return None
+    try:
+        clock = getattr(tracker, "_clock", time.monotonic)
+        lock = getattr(tracker, "_lock", None)
+        accounts = getattr(tracker, "_accounts", None)
+        if not isinstance(accounts, dict):
+            return None
+        now_mono = float(clock())
+        if lock is not None:
+            with lock:
+                expiries = [float(entry[0]) for entry in accounts.values() if isinstance(entry, tuple) and entry]
+        else:
+            expiries = [float(entry[0]) for entry in accounts.values() if isinstance(entry, tuple) and entry]
+        remaining = max((exp - now_mono for exp in expiries), default=0.0)
+        if remaining <= 0:
+            return None
+        return _datetime(time.time() + remaining)
+    except Exception:
+        return None
+
+
+def _local_usage_windows(
+    provider_slugs: tuple[str, ...],
+    *,
+    now_ts: Optional[float] = None,
+) -> Optional[dict[str, Any]]:
+    """Aggregate local Hermes usage in 5-hour, 7-day, and 30-day windows from state.db (read-only)."""
+    try:
+        import sqlite3
+
+        from hermes_constants import get_hermes_home
+
+        db_path = get_hermes_home() / "state.db"
+        if not db_path.exists():
+            return None
+        current = float(now_ts) if now_ts is not None else datetime.now(timezone.utc).timestamp()
+        placeholders = ",".join("?" for _ in provider_slugs)
+        connection = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)
+        try:
+            cols = {
+                str(row[1])
+                for row in connection.execute("PRAGMA table_info(session_model_usage)").fetchall()
+                if len(row) > 1
+            }
+            if not cols:
+                return None
+            time_expr = "COALESCE(u.last_seen, s.started_at)" if "last_seen" in cols else "s.started_at"
+            reason_expr = "COALESCE(u.reasoning_tokens, 0)" if "reasoning_tokens" in cols else "0"
+            specs = (
+                ("five_hour", "Last 5 hours", "5h", 5 * 3600),
+                ("weekly", "Last 7 days", "7d", 7 * 86400),
+                ("monthly", "Last 30 days", "30d", 30 * 86400),
+            )
+            windows: list[dict[str, Any]] = []
+            for wid, label, short_label, span_s in specs:
+                cutoff = current - span_s
+                row = connection.execute(
+                    f"""
+                    SELECT COUNT(DISTINCT u.session_id),
+                           COALESCE(SUM(u.api_call_count), 0),
+                           COALESCE(SUM(u.input_tokens), 0),
+                           COALESCE(SUM(u.output_tokens), 0),
+                           COALESCE(SUM(u.cache_read_tokens), 0),
+                           COALESCE(SUM(u.cache_write_tokens), 0),
+                           COALESCE(SUM({reason_expr}), 0)
+                    FROM session_model_usage u
+                    JOIN sessions s ON s.id = u.session_id
+                    WHERE LOWER(u.billing_provider) IN ({placeholders})
+                      AND {time_expr} >= ?
+                    """,
+                    (*provider_slugs, cutoff),
+                ).fetchone()
+                sessions_n, reqs, inp, outp, cread, cwrite, reas = [int(v or 0) for v in (row or (0,) * 7)]
+                prompt = inp + cread + cwrite
+                total = inp + outp + cread + cwrite
+                windows.append({
+                    "id": wid,
+                    "label": label,
+                    "short_label": short_label,
+                    "sessions": sessions_n,
+                    "requests": reqs,
+                    "input_tokens": inp,
+                    "output_tokens": outp,
+                    "cache_read_tokens": cread,
+                    "cache_write_tokens": cwrite,
+                    "reasoning_tokens": reas,
+                    "total_tokens": total,
+                    "hit_rate": round(cread / prompt, 4) if prompt > 0 else None,
+                })
+
+            cutoff_30d = current - 30 * 86400
+            model_rows = connection.execute(
+                f"""
+                SELECT u.model,
+                       COALESCE(SUM(u.api_call_count), 0),
+                       COALESCE(SUM(u.input_tokens), 0),
+                       COALESCE(SUM(u.output_tokens), 0),
+                       COALESCE(SUM(u.cache_read_tokens), 0),
+                       COALESCE(SUM(u.cache_write_tokens), 0),
+                       COALESCE(SUM({reason_expr}), 0)
+                FROM session_model_usage u
+                JOIN sessions s ON s.id = u.session_id
+                WHERE LOWER(u.billing_provider) IN ({placeholders})
+                  AND {time_expr} >= ?
+                GROUP BY u.model
+                """,
+                (*provider_slugs, cutoff_30d),
+            ).fetchall()
+        finally:
+            connection.close()
+    except Exception:
+        log.debug("provider-usage local window ledger unavailable", exc_info=True)
+        return None
+
+    models_30d: list[dict[str, Any]] = []
+    for model_name, reqs, inp, outp, cread, cwrite, reas in model_rows:
+        name = str(model_name or "").strip()
+        if not name:
+            continue
+        reqs_i, inp_i, outp_i, cread_i, cwrite_i, reas_i = (
+            int(reqs or 0), int(inp or 0), int(outp or 0),
+            int(cread or 0), int(cwrite or 0), int(reas or 0),
+        )
+        total_i = inp_i + outp_i + cread_i + cwrite_i
+        if reqs_i <= 0 and total_i <= 0:
+            continue
+        models_30d.append({
+            "model": name,
+            "requests": reqs_i,
+            "input_tokens": inp_i,
+            "output_tokens": outp_i,
+            "cache_read_tokens": cread_i,
+            "cache_write_tokens": cwrite_i,
+            "reasoning_tokens": reas_i,
+            "total_tokens": total_i,
+        })
+    models_30d.sort(key=lambda item: (item["total_tokens"], item["requests"]), reverse=True)
+    return {
+        "source": "local_state_db",
+        "scope_note": (
+            "Tracked on this Hermes device only (cached input is discounted by Google). "
+            "Excludes other connected third-party apps sharing your Google monthly pool "
+            "and does not measure Google's remaining allowance."
+        ),
+        "windows": windows,
+        "models_30d": models_30d[:8],
+    }
+
+
+def _fetch_google_ai_ultra() -> dict[str, Any]:
+    """Read Google AI Ultra OAuth status, any future core usage snapshot, and local Hermes activity."""
+    snapshot = _core_usage("google-ai-ultra")
+    status = _google_ai_ultra_status()
+    local_usage = _local_usage_windows(_GOOGLE_AI_ULTRA_SLUGS)
+    cooldown_reset_at = _google_ai_ultra_cooldown_reset_at()
+
+    oauth_session: Optional[dict[str, Any]] = None
+    if isinstance(status, dict):
+        oauth_session = {
+            "connected": bool(status.get("logged_in")),
+            "expired": bool(status.get("expired")),
+            "email": status.get("email"),
+            "account_count": int(status.get("account_count") or 0),
+            "access_expires_at": status.get("access_expires_at"),
+            "session_expires_at": status.get("session_expires_at"),
+            "dpop_bound": bool(status.get("dpop_bound")),
+            "storage_backend": status.get("storage_backend"),
+            "inherited_from_default": bool(status.get("inherited_from_default")),
+            "scopes": list(status.get("scopes") or []),
+            "supported_models": list(status.get("supported_models") or []),
+            "allowance_pool": _GOOGLE_AI_ULTRA_POOL_NOTE,
+            "quota_api_status": _GOOGLE_AI_ULTRA_QUOTA_API_STATUS,
+            "terms_notice": _GOOGLE_AI_ULTRA_TERMS_NOTE,
+            "cooldown_reset_at": cooldown_reset_at,
+        }
+
+    if snapshot is not None:
+        row = _serialize_snapshot(snapshot)
+        if oauth_session is not None:
+            row["oauth_session"] = oauth_session
+        if local_usage is not None:
+            row["local_usage"] = local_usage
+        return row
+
+    if status is None:
+        row = _provider_unavailable("google-ai-ultra")
+        if local_usage is not None:
+            row["local_usage"] = local_usage
+        return row
+
+    if status.get("expired"):
+        row = _unavailable(
+            "google-ai-ultra",
+            "Google AI Ultra 7-day OAuth sign-in expired. Re-sign in with `hermes auth add google-ai-ultra` or Settings → Providers → Accounts.",
+            configured=True,
+        )
+        row["plan"] = "Google AI Ultra plan"
+        row["oauth_session"] = oauth_session
+        if local_usage is not None:
+            row["local_usage"] = local_usage
+        return row
+
+    if not status.get("logged_in"):
+        row = _unavailable(
+            "google-ai-ultra",
+            "Google AI Ultra OAuth sign-in is not connected in this profile. Sign in with `hermes auth add google-ai-ultra` or Settings → Providers → Accounts.",
+            configured=False,
+        )
+        row["plan"] = "Google AI Ultra plan"
+        row["oauth_session"] = oauth_session
+        if local_usage is not None:
+            row["local_usage"] = local_usage
+        return row
+
+    row = _base(
+        "google-ai-ultra",
+        title="Google AI Ultra plan",
+        source="google-oauth-status",
+        plan="Google AI Ultra plan",
+    )
+    row["available"] = True
+    row["configured"] = True
+    row["oauth_session"] = oauth_session
+    if local_usage is not None:
+        row["local_usage"] = local_usage
+    details: list[str] = []
+    if status.get("email"):
+        details.append(f"Account: {status['email']}")
+    if status.get("session_expires_at"):
+        details.append(f"7-day OAuth sign-in expires: {status['session_expires_at']}")
+    details.append(f"Allowance pool: {_GOOGLE_AI_ULTRA_POOL_NOTE}")
+    if cooldown_reset_at:
+        details.append(f"Monthly allowance cooldown resets: {cooldown_reset_at}")
+    if status.get("dpop_bound"):
+        details.append("Auth binding: Device-bound ES256 DPoP (7-day consent window)")
+    if status.get("scopes"):
+        details.append("OAuth scopes: " + ", ".join(status["scopes"]))
+    row["details"] = details
+    return row
+
+
 # --- Novita balance (documented, works with the inference key) ---------------------------
 _NOVITA_BALANCE_URL = "https://api.novita.ai/openapi/v1/billing/balance/detail"
 _NOVITA_UNITS_PER_USD = 10000
@@ -4306,6 +4665,8 @@ def _fetch_provider_raw(provider: str, *, definition: Optional[dict[str, Any]] =
         return _fetch_ollama_cloud()
     if provider == "xai-oauth":
         return _fetch_xai()
+    if provider == "google-ai-ultra":
+        return _fetch_google_ai_ultra()
     if provider == "nous":
         return _fetch_nous()
     if provider == "anthropic":
@@ -5174,7 +5535,12 @@ def _pricing_rows(provider: str, active_model: str = "") -> list[dict[str, Any]]
 
 # billing_provider value -> provider row id, for the rare case the ledger slug
 # differs from the inventory slug.
-_CACHE_ALIASES = {"xai": "xai-oauth"}
+_CACHE_ALIASES = {
+    "xai": "xai-oauth",
+    "google-account": "google-ai-ultra",
+    "solstice": "google-ai-ultra",
+    "solstice-oauth": "google-ai-ultra",
+}
 
 
 def _cache_stats(days: int = 7) -> dict[str, dict[str, Any]]:
@@ -5272,7 +5638,7 @@ def health() -> dict[str, Any]:
 # Readers implemented in this module. Overview only fetches _SUPPORTED;
 # a reader that is not scheduled is inventory, not a live quota probe.
 _IMPLEMENTED_READERS = frozenset({
-    "openai-codex", "openrouter", "deepseek", "xai-oauth", "nous", "anthropic",
+    "openai-codex", "openrouter", "deepseek", "xai-oauth", "google-ai-ultra", "nous", "anthropic",
     "opencode-go", "opencode-zen", "ollama-cloud", "novita", "arcee", "fireworks",
     "deepinfra",
 })
@@ -5280,6 +5646,7 @@ _QUOTA_CAPABILITY = {
     "openai-codex": "usage",
     "anthropic": "usage",
     "xai-oauth": "usage",
+    "google-ai-ultra": "usage",
     "opencode-go": "usage",
     "ollama-cloud": "usage",
     "arcee": "usage",
@@ -5342,7 +5709,7 @@ def _core_usage_fetcher_ids() -> list[str]:
 # read only checks /models, so it is not a meter. Nous has neither a core
 # fetcher nor a released profile hook, so scheduling it is not a meter either.
 _DIRECT_SCHEDULED_METERS = frozenset({"deepseek", "ollama-cloud", "xai-oauth"})
-_ACCESS_CHECK_ONLY = frozenset({"opencode-zen"})
+_ACCESS_CHECK_ONLY = frozenset({"opencode-zen", "google-ai-ultra"})
 _BUNDLED_CATALOG_CACHE: Optional[list[dict[str, Any]]] = None
 
 
@@ -5567,6 +5934,15 @@ def diagnostics(provider: str = "") -> dict[str, Any]:
                 credentials[name] = f"raised {type(exc).__name__}"
             else:
                 credentials[name] = "present" if isinstance(value, str) and value else "missing"
+    google_status = _google_ai_ultra_status()
+    if google_status is None:
+        credentials["GOOGLE_AI_ULTRA_OAUTH"] = "unavailable"
+    elif google_status.get("expired"):
+        credentials["GOOGLE_AI_ULTRA_OAUTH"] = "expired"
+    elif google_status.get("logged_in"):
+        credentials["GOOGLE_AI_ULTRA_OAUTH"] = "signed_in"
+    else:
+        credentials["GOOGLE_AI_ULTRA_OAUTH"] = "signed_out"
     return {
         "ok": True,
         "plugin": "jg-provider-usage",
