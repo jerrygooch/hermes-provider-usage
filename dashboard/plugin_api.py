@@ -5714,13 +5714,29 @@ _BUNDLED_CATALOG_CACHE: Optional[list[dict[str, Any]]] = None
 
 
 def _bundle_dir(profile: Any) -> str:
-    """Plugin directory that registered *profile* during bundled_profiles()."""
+    """Plugin directory that registered *profile* during bundled_profiles().
+
+    Hermes 1.0 ships most bundled profiles as plain ``ProviderProfile``
+    instances created inside the catalog module.  Their class module is
+    ``providers.base``, so the class name alone does not identify the plugin
+    directory; match the object against the private catalog modules
+    ``bundled_profiles()`` leaves in ``sys.modules`` instead.
+    """
     module_name = type(profile).__module__.split(".", 1)[0]
     module = sys.modules.get(module_name)
-    path = getattr(module, "__file__", None)
-    if not path:
-        return ""
-    return Path(path).parent.name
+    if module_name.startswith("_hermes_provider_catalog_"):
+        path = getattr(module, "__file__", None)
+        if path:
+            return Path(path).parent.name
+    for name, candidate in list(sys.modules.items()):
+        if candidate is None or not name.startswith("_hermes_provider_catalog_"):
+            continue
+        if not any(value is profile for value in vars(candidate).values()):
+            continue
+        path = getattr(candidate, "__file__", None)
+        if path:
+            return Path(path).parent.name
+    return ""
 
 
 def _bundled_profile_records() -> list[dict[str, Any]]:

@@ -24,7 +24,7 @@ BACKEND_PATH = ROOT / "dashboard" / "plugin_api.py"
 _HOME = tempfile.mkdtemp(prefix="provider-usage-coverage-home-")
 os.environ["HERMES_HOME"] = _HOME
 
-# Static rows shared by v0.23.6 and 48d9f38. Bundled profiles add the rest.
+# Static rows shared by v0.23.6 and v1.0.0. Bundled profiles add the rest.
 REGISTRY_IDS = (
     "nous", "openai-codex", "openai-api", "xai-oauth", "qwen-oauth", "lmstudio",
     "zai", "kimi-coding", "kimi-coding-cn", "stepfun", "arcee", "gmi", "actual",
@@ -97,18 +97,32 @@ class OfficialCoverageTests(unittest.TestCase):
         self.assertEqual([row["id"] for row in report["supported_hooks"]], ["opencode-go"])
         self.assertEqual(report["supported_hook_only_count"], 0)
         self.assertEqual(lanes["nous"], "inventory")
-        self.assertEqual(lanes["gemini"], "inventory")
+        if "gemini" in lanes:
+            self.assertEqual(lanes["gemini"], "inventory")
         self.assertEqual(lanes["opencode-zen"], "inventory")
         self.assertEqual(lanes["opencode-go"], "scheduled_meter")
         self.assertNotIn("google", lanes)
         self.assertNotIn("or", lanes)
 
         by_id = {row["id"]: row for row in report["inventory"]}
-        self.assertEqual(by_id["gemini"]["aliases"], ["google", "google-gemini", "google-ai-studio"])
-        self.assertEqual(by_id["gemini"]["bundle"], "google")
-        self.assertFalse(by_id["gemini"]["hidden"])
-        self.assertTrue(by_id["solstice"]["hidden"])
-        self.assertEqual(by_id["solstice"]["bundle"], "google")
+        bundles = {entry["id"]: entry["providers"] for entry in report["multi_provider_bundles"]}
+        self.assertNotIn("providers", bundles, "plain ProviderProfile instances collapsed into a false bundle")
+        if "gemini" in by_id:
+            self.assertEqual(by_id["gemini"]["aliases"], ["google", "google-gemini", "google-ai-studio"])
+            self.assertEqual(by_id["gemini"]["bundle"], "google")
+            self.assertFalse(by_id["gemini"]["hidden"])
+            self.assertEqual(report["aliases"]["google"], "gemini")
+            self.assertIn("gemini", report["profile_ids_outside_registry"])
+            expected_google_bundle = [
+                ident for ident in ("gemini", "google-ai-ultra", "solstice") if ident in by_id
+            ]
+            self.assertEqual(bundles["google"], expected_google_bundle)
+        else:
+            self.assertNotIn("google", report["aliases"])
+            self.assertNotIn("gemini", report["profile_ids_outside_registry"])
+        if "solstice" in by_id:
+            self.assertTrue(by_id["solstice"]["hidden"])
+            self.assertEqual(by_id["solstice"]["bundle"], "google")
         self.assertEqual(by_id["openrouter"]["source"], "profile")
         self.assertTrue(by_id["openrouter"]["core_fetcher"])
         self.assertEqual(by_id["openai-api"]["source"], "registry")
@@ -121,11 +135,10 @@ class OfficialCoverageTests(unittest.TestCase):
         self.assertEqual(by_id["opencode-zen"]["unsupported_reason"], "access_check_not_a_meter")
         self.assertTrue(by_id["opencode-go"]["usage_hook"])
         self.assertEqual(by_id["arcee"]["reader"], "unscheduled")
-        self.assertEqual(report["aliases"]["google"], "gemini")
         self.assertEqual(report["aliases"]["or"], "openrouter")
         self.assertEqual(report["aliases"]["nous-portal"], "nous")
-        bundles = {entry["id"]: entry["providers"] for entry in report["multi_provider_bundles"]}
-        self.assertEqual(bundles["google"], ["gemini", "solstice"])
+        if "google" in bundles:
+            self.assertIn("gemini", bundles["google"])
         self.assertEqual(bundles["opencode-zen"], ["opencode-zen", "opencode-go"])
         self.assertEqual(bundles["alibaba"], [
             "alibaba", "alibaba-cn", "alibaba-token-plan", "alibaba-token-plan-cn",
@@ -136,7 +149,6 @@ class OfficialCoverageTests(unittest.TestCase):
         self.assertEqual(bundles["minimax"], ["minimax", "minimax-oauth", "minimax-cn"])
         self.assertEqual(tuple(report["core_usage_fetchers"]), CORE_FETCHERS)
         self.assertIn("openrouter", report["profile_ids_outside_registry"])
-        self.assertIn("gemini", report["profile_ids_outside_registry"])
         self.assertEqual(
             report["registry_ids_without_profile"],
             ["openai-api", "xai-oauth", "tencent-tokenplan"],
@@ -147,21 +159,40 @@ class OfficialCoverageTests(unittest.TestCase):
             len(report["quota"]) + len(report["inventory_only"]) + report["supported_hook_only_count"],
         )
         if "copilot" not in profile_ids:
-            self.assertEqual(report["inventory_count"], 51)
-            self.assertEqual(report["scheduled_meter_count"], 7)
-            self.assertEqual(report["inventory_only_count"], 44)
-            self.assertEqual(len(report["profile_ids_outside_registry"]), 17)
+            outside_registry = [ident for ident in profile_ids if ident not in REGISTRY_IDS]
+            self.assertEqual(report["inventory_count"], len(expected_ids))
+            self.assertEqual(report["scheduled_meter_count"], len(SCHEDULED_METERS))
+            self.assertEqual(
+                report["inventory_only_count"],
+                len(expected_ids) - len(SCHEDULED_METERS) - report["supported_hook_only_count"],
+            )
+            self.assertEqual(len(report["profile_ids_outside_registry"]), len(outside_registry))
         blob = json.dumps(report)
         self.assertNotIn("sk-", blob)
         self.assertNotIn("Bearer", blob)
         self.assertNotIn("access_token", blob)
+
+    def test_plain_profile_instances_keep_their_plugin_bundle(self):
+        records = {record["id"]: record for record in backend._bundled_profile_records()}
+        self.assertNotIn(
+            "providers",
+            {record["bundle"] for record in records.values() if record["bundle"]},
+            "plain ProviderProfile instances must not collapse into the providers.base directory",
+        )
+        if "openai-codex" in records:
+            self.assertEqual(records["openai-codex"]["bundle"], "openai-codex")
 
     def test_diagnostics_and_source_do_not_guess_a_nous_reader(self):
         payload = backend.diagnostics()
         coverage = payload["official_coverage"]
         self.assertGreater(coverage["inventory_count"], len(REGISTRY_IDS))
         self.assertFalse(coverage["probed"])
-        self.assertIn("gemini", {row["id"] for row in coverage["inventory"]})
+        inventory_ids = {row["id"] for row in coverage["inventory"]}
+        self.assertIn("nous", inventory_ids)
+        if "gemini" in _host_profile_ids():
+            self.assertIn("gemini", inventory_ids)
+        else:
+            self.assertNotIn("gemini", inventory_ids)
         source = BACKEND_PATH.read_text(encoding="utf-8")
         self.assertNotIn("_fetch_portal_account", source)
         self.assertNotIn("hermes_cli.nous_account", source)

@@ -2408,7 +2408,7 @@ function openOverview(ctx) {
   if (typeof host.openWorkspace === 'function') {
     host.openWorkspace('jg-provider-usage-overview', {
       title: 'Provider usage',
-      minWidth: 400,
+      minWidth: '400px',
       render: () => jsx(ProviderUsagePage, { ctx })
     })
     return
