@@ -991,9 +991,11 @@ function chipDescription(row, model, data, switching, ready, refetchError, scope
 // actually resolved plus a stable non-secret account id. A model slug is NOT
 // proof of a provider; neither is the popover's active provider. Usage is
 // attached only when the row publishes an account id AND this account's cached
-// inventory row names exactly one matching account identity (same credential,
-// same profile/connection scope). Anything else shows `—`, never a borrowed
-// balance. The pool is always the provider's shared pool, never per-agent spend.
+// inventory proves that identity through its single-account flat row, an exact
+// accounts[] snapshot, or the flat snapshot's own matching identity (same
+// credential, same profile/connection scope). Anything else shows `—`, never a
+// borrowed balance. The pool is always the provider's shared pool, never
+// per-agent spend.
 const RUNNING_AGENTS_REFRESH_MS = 5_000
 const RUNNING_AGENT_TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled', 'canceled', 'timeout', 'error'])
 
@@ -1062,14 +1064,71 @@ function providerInventoryAccounts(row) {
   return accounts
 }
 
-// Only a row that belongs to exactly one account can prove its cached pool is
-// the child's pool. A multi-account row (or none) is ambiguous by construction:
-// attaching its figure could show another credential's quota, so it stays unknown.
+// Legacy exact-one account lookup. The full reading path below additionally
+// accepts an exact accounts[] snapshot or a flat snapshot whose own identity
+// matches; a bare multi-account row remains ambiguous by construction.
 function runningAgentAccount(agent, row) {
   const wanted = runningAgentAccountId(agent)
   if (!wanted || !row) return null
   const accounts = providerInventoryAccounts(row)
   return accounts.length === 1 && accounts[0].id === wanted ? accounts[0] : null
+}
+
+// Newer inventory rows can carry an exact identity-scoped snapshot on each
+// accounts[] entry. Metadata such as `source: pool`, `available`, or a label is
+// not a usage snapshot and must not make a provider-wide multi-account figure
+// attributable. A fetched_at or normalized usage field marks the exact entry.
+const ACCOUNT_SNAPSHOT_KEYS = [
+  'fetched_at', 'limits', 'balances', 'details', 'key_usage', 'activity',
+  'credit_status', 'reset_credits', 'products', 'spend_control', 'model_access',
+  'unavailable_reason'
+]
+function accountEntryHasSnapshot(entry) {
+  return ACCOUNT_SNAPSHOT_KEYS.some(key =>
+    Object.prototype.hasOwnProperty.call(entry || {}, key) && entry[key] != null
+  )
+}
+
+function exactAccountProviderRow(providerRow, entry) {
+  // Do not spread the provider-wide row: its limits/balances may belong to a
+  // different account. Only its provider presentation id/label are inherited.
+  return {
+    ...entry,
+    id: providerRow?.id,
+    label: providerRow?.label || providerRow?.name || entry?.label,
+    name: providerRow?.name
+  }
+}
+
+function runningAgentAccountReading(agent, row) {
+  const wanted = runningAgentAccountId(agent)
+  if (!wanted || !row) return null
+  const listed = Array.isArray(row.accounts) ? row.accounts : []
+  const matchingEntry = listed.find(entry => inventoryAccount(entry)?.id === wanted)
+  const matchingAccount = matchingEntry ? inventoryAccount(matchingEntry) : null
+  const accounts = providerInventoryAccounts(row)
+  const direct = String(row.identity_id || row.account_id || '').trim()
+
+  if (accounts.length === 1 && accounts[0].id === wanted) {
+    if (matchingEntry && accountEntryHasSnapshot(matchingEntry)) {
+      return { account: matchingAccount, row: exactAccountProviderRow(row, matchingEntry) }
+    }
+    // Legacy/single-account contract: the existing flat row is usable only
+    // because the inventory contains exactly this one identity.
+    return { account: matchingAccount || accounts[0], row }
+  }
+  if (matchingEntry && accountEntryHasSnapshot(matchingEntry)) {
+    return { account: matchingAccount, row: exactAccountProviderRow(row, matchingEntry) }
+  }
+  if (direct === wanted) {
+    // The flat snapshot itself proved this identity, even if other pool
+    // identities are listed. Never use it for another listed account.
+    return {
+      account: matchingAccount || { id: wanted, label: String(row.account_label || '').trim() },
+      row
+    }
+  }
+  return null
 }
 
 function sharedPoolUsage(row, model) {
@@ -1103,22 +1162,23 @@ function runningAgentGroups(rows, { providerRows } = {}) {
     if (!group) {
       group = {
         key, provider, providerLabel: '', model, accountId, accountLabel: '',
-        accountVerified: false, count: 0, goals: [], usage: null, exhausted: false
+        accountVerified: false, count: 0, agentIds: [], goals: [], usage: null, exhausted: false
       }
       groups.set(key, group)
     }
     group.count += 1
+    group.agentIds.push(agent.id)
     if (agent.goal) group.goals.push(agent.goal)
   }
   for (const group of groups.values()) {
     if (!group.provider) continue
     const row = inventory.get(group.provider)
     if (row) group.providerLabel = String(row.label || row.name || group.provider)
-    const account = runningAgentAccount({ providerAccountId: group.accountId }, row)
-    group.accountVerified = Boolean(account)
-    group.accountLabel = account?.label || ''
-    if (!account) continue
-    const usage = sharedPoolUsage(row, group.model)
+    const reading = runningAgentAccountReading({ providerAccountId: group.accountId }, row)
+    group.accountVerified = Boolean(reading)
+    group.accountLabel = reading?.account?.label || ''
+    if (!reading) continue
+    const usage = sharedPoolUsage(reading.row, group.model)
     group.usage = usage ? usage.text : null
     group.exhausted = Boolean(usage?.exhausted)
   }
@@ -1128,6 +1188,107 @@ function runningAgentGroups(rows, { providerRows } = {}) {
 function runningAgentTotal(groups) {
   return (Array.isArray(groups) ? groups : [])
     .reduce((sum, group) => sum + (group && group.count > 0 ? group.count : 0), 0)
+}
+
+// Deduplicate the account pools behind the model rows without turning shared
+// quota into per-agent usage. Only an exactly verified provider+account pair is
+// a pool. Every unverified child stays in its own unknown row, so two unknown
+// credentials are never made to look like one shared account.
+// Everything here comes from the current session roster and this source's
+// already-cached provider rows; this function performs no I/O.
+function runningAgentPools(rows, { providerRows } = {}) {
+  const seenAgents = new Set()
+  const agents = (Array.isArray(rows) ? rows : []).filter(agent => {
+    const id = String(agent?.id || '').trim()
+    if (!id || seenAgents.has(id)) return false
+    seenAgents.add(id)
+    return true
+  })
+  const groups = runningAgentGroups(agents, { providerRows })
+  const inventory = new Map()
+  for (const entry of Array.isArray(providerRows) ? providerRows : []) {
+    const id = normaliseProvider(entry?.id)
+    if (id) inventory.set(id, entry)
+  }
+  const pools = new Map()
+  const addGroup = (group, { key, verified, count, agentIds }) => {
+    let pool = pools.get(key)
+    if (!pool) {
+      pool = {
+        key,
+        provider: group.provider,
+        providerLabel: group.providerLabel,
+        accountId: verified ? group.accountId : '',
+        accountLabel: verified ? group.accountLabel : '',
+        accountVerified: verified,
+        count: 0,
+        agentIds: [],
+        usage: null,
+        readings: [],
+        exhausted: false,
+        source: '',
+        activity: null
+      }
+      pools.set(key, pool)
+      if (verified) {
+        // Re-check the attribution at the pool boundary rather than trusting a
+        // caller-supplied group flag. No account row means no source/history.
+        const row = inventory.get(group.provider)
+        const reading = runningAgentAccountReading({ providerAccountId: group.accountId }, row)
+        if (reading) {
+          pool.accountLabel = reading.account?.label || pool.accountLabel
+          pool.source = providerSourceLabel(reading.row)
+          pool.activity = reading.row?.activity && typeof reading.row.activity === 'object' ? reading.row.activity : null
+        }
+      }
+    }
+    pool.count += count
+    for (const id of agentIds) {
+      if (!pool.agentIds.includes(id)) pool.agentIds.push(id)
+    }
+    if (verified && group.usage) pool.readings.push({ model: group.model, text: group.usage })
+    pool.exhausted = pool.exhausted || (verified && Boolean(group.exhausted))
+  }
+  for (const group of groups) {
+    const verified = Boolean(group.accountVerified && group.provider && group.accountId)
+    if (verified) {
+      addGroup(group, {
+        key: `pool:${group.provider}::account:${group.accountId}`,
+        verified: true,
+        count: group.count,
+        agentIds: group.agentIds
+      })
+      continue
+    }
+    // Unknown identity is not evidence of a shared pool. Keep each child in a
+    // separate unknown row, even when its provider/model/account claim matches
+    // another child. Only verified pools above are deduplicated.
+    for (const id of group.agentIds) {
+      addGroup(group, {
+        key: `unknown:${group.key}::agent:${id}`,
+        verified: false,
+        count: 1,
+        agentIds: [id]
+      })
+    }
+  }
+  return [...pools.values()].map(pool => {
+    const readings = []
+    const seenReadings = new Set()
+    for (const reading of pool.readings) {
+      const key = `${reading.model}\0${reading.text}`
+      if (seenReadings.has(key)) continue
+      seenReadings.add(key)
+      readings.push(reading)
+    }
+    const figures = new Set(readings.map(reading => reading.text))
+    // A model-specific account may have different real windows. Keep those
+    // readings labelled instead of picking one or adding them together.
+    pool.usage = pool.accountVerified && figures.size === 1 ? readings[0].text : null
+    pool.readings = readings
+    pool.exhausted = pool.accountVerified && pool.exhausted
+    return pool
+  })
 }
 
 function RunningAgentRow({ group }) {
@@ -1176,7 +1337,98 @@ function RunningAgentRow({ group }) {
   })
 }
 
-function RunningAgentsSection({ groups }) {
+function RunningAgentFleetPool({ pool }) {
+  const figures = new Set((pool.readings || []).map(reading => reading.text))
+  const accountText = pool.accountVerified
+    ? `Account: ${pool.accountLabel || 'verified account (label not reported)'}`
+    : 'Account: unverified or ambiguous'
+  return jsxs('div', {
+    'data-fleet-pool': pool.key,
+    'data-account-verified': String(pool.accountVerified),
+    style: { display: 'grid', gap: 4, paddingTop: 7, borderTop: HAIRLINE },
+    children: [
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
+        children: [
+          jsx('span', {
+            style: { ...textSecondary, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 10.5, fontWeight: 600 },
+            children: pool.providerLabel || pool.provider || 'Provider not reported'
+          }, 'provider'),
+          jsx('span', {
+            style: { ...textSecondary, flex: '0 0 auto', fontSize: 10, fontVariantNumeric: 'tabular-nums' },
+            children: `${pool.count} ${pool.count === 1 ? 'agent' : 'agents'}`
+          }, 'count')
+        ]
+      }),
+      jsx('span', { style: { ...textSecondary, fontSize: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }, children: accountText }, 'account'),
+      pool.accountVerified
+        ? jsx('span', { 'data-fleet-source': pool.provider, style: { ...textSecondary, fontSize: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }, children: `Source: ${pool.source || 'not reported'}` }, 'source')
+        : null,
+      jsxs('div', {
+        style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
+        children: [
+          jsx('span', { style: { ...textSecondary, fontSize: 10 }, children: 'Shared account reading' }, 'label'),
+          jsx('span', {
+            'aria-label': pool.usage ? `Shared account reading ${pool.usage}` : 'Shared account reading unavailable or model-specific',
+            style: { fontSize: 10.5, fontVariantNumeric: 'tabular-nums', color: pool.exhausted ? 'var(--ui-orange)' : 'var(--ui-text-tertiary)' },
+            children: pool.usage || '—'
+          }, 'usage')
+        ]
+      }, 'reading'),
+      figures.size > 1
+        ? jsx('div', {
+            style: { display: 'grid', gap: 2 },
+            children: pool.readings.map((reading, index) => jsx('span', {
+              style: { ...textSecondary, fontSize: 9.5, lineHeight: 1.4 },
+              children: `${reading.model || 'Model not reported'}: ${reading.text}`
+            }, `${reading.model}-${reading.text}-${index}`))
+          }, 'model-readings')
+        : null,
+      !pool.accountVerified
+        ? jsx('span', { style: { ...textSecondary, fontSize: 9.5, lineHeight: 1.4 }, children: 'No account figure or source is inferred for this separate unknown group.' }, 'unknown')
+        : null,
+      pool.accountVerified && pool.activity
+        ? jsx(ActivityPanel, { activity: pool.activity, compact: true }, 'activity')
+        : null
+    ]
+  })
+}
+
+function RunningAgentFleetSummary({ pools }) {
+  const rows = Array.isArray(pools) ? pools.filter(pool => pool && pool.count > 0) : []
+  if (rows.length === 0) return null
+  const verified = rows.filter(pool => pool.accountVerified).length
+  const unknown = rows.length - verified
+  return jsxs('details', {
+    'data-fleet-summary': 'cached',
+    'aria-label': 'Optional fleet summary',
+    style: { ...textSecondary, marginTop: 3, borderTop: HAIRLINE, paddingTop: 6, fontSize: 10 },
+    children: [
+      jsxs('summary', {
+        style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, cursor: 'pointer', listStyle: 'none' },
+        children: [
+          jsx('span', { style: { fontWeight: 600 }, children: 'Fleet summary' }, 'label'),
+          jsx('span', {
+            style: { fontVariantNumeric: 'tabular-nums' },
+            children: [`${verified} verified`, unknown > 0 ? `${unknown} unknown` : null].filter(Boolean).join(' · ')
+          }, 'counts')
+        ]
+      }),
+      jsxs('div', {
+        style: { display: 'grid', gap: 7, padding: '7px 0 2px' },
+        children: [
+          jsx('span', {
+            style: { fontSize: 9.5, lineHeight: 1.45 },
+            children: 'This session’s cached account pools. Agent counts are roster counts; within this summary, shared readings and reported history appear once per verified pool and are never added together.'
+          }, 'trust'),
+          ...rows.map(pool => jsx(RunningAgentFleetPool, { pool }, pool.key))
+        ]
+      })
+    ]
+  })
+}
+
+function RunningAgentsSection({ groups, pools = [] }) {
   const rows = Array.isArray(groups) ? groups.filter(group => group && group.count > 0) : []
   if (rows.length === 0) return null
   const total = runningAgentTotal(rows)
@@ -1192,7 +1444,8 @@ function RunningAgentsSection({ groups }) {
           jsx('span', { style: { ...textSecondary, fontSize: 10, fontVariantNumeric: 'tabular-nums' }, children: total === 1 ? '1 agent' : `${total} agents` }, 'count')
         ]
       }),
-      ...rows.map(group => jsx(RunningAgentRow, { group }, group.key))
+      ...rows.map(group => jsx(RunningAgentRow, { group }, group.key)),
+      jsx(RunningAgentFleetSummary, { pools }, 'fleet-summary')
     ]
   })
 }
@@ -1215,7 +1468,8 @@ function RunningAgentsFooter({ sessionId, active, gateway, sourceId, providerRow
   })
   const rows = enabled && Array.isArray(agents.data) ? agents.data : []
   const groups = runningAgentGroups(rows, { providerRows })
-  return jsx(RunningAgentsSection, { groups })
+  const pools = runningAgentPools(rows, { providerRows })
+  return jsx(RunningAgentsSection, { groups, pools })
 }
 
 function formatReset(value) {
@@ -4382,7 +4636,7 @@ function ProviderUsagePageBody({ ctx, initialProvider, initialSettingsOpen = fal
   })
 }
 
-export { CatalogSection, SettingsSection, ConnectionCard, ConnectionCardsSection, DefinitionBadge, DefinitionPanel, LocalUsagePanel, OAuthSessionPanel, RunningAgentsFooter, RunningAgentsSection, activeSourceId, catalogSetupText, compactFundingSummary, compactProviderLabel, connectionSetupText, connectionStateMeta, coverageInventory, eventOwns, fundingState, googleUltraChipSummary, governingWindows, isBackendNotEnabled, mergeOpenCodeRows, normaliseProvider, normaliseRunningAgents, profileScope, providerFromPayload, providerScopeKey, providerUsageQueryKey, rememberProvider, rememberedProvider, rememberedSessionProvider, resolveUsageScope, runningAgentAccount, runningAgentGroups, runningAgentProvider, runningAgentTotal, runningAgentsQueryKey, sharedPoolUsage, shouldEnterProfileSwitch, shouldSettleProfileSwitch, statusFundingSummary }
+export { CatalogSection, SettingsSection, ConnectionCard, ConnectionCardsSection, DefinitionBadge, DefinitionPanel, LocalUsagePanel, OAuthSessionPanel, RunningAgentFleetSummary, RunningAgentsFooter, RunningAgentsSection, activeSourceId, catalogSetupText, compactFundingSummary, compactProviderLabel, connectionSetupText, connectionStateMeta, coverageInventory, eventOwns, fundingState, googleUltraChipSummary, governingWindows, isBackendNotEnabled, mergeOpenCodeRows, normaliseProvider, normaliseRunningAgents, profileScope, providerFromPayload, providerScopeKey, providerUsageQueryKey, rememberProvider, rememberedProvider, rememberedSessionProvider, resolveUsageScope, runningAgentAccount, runningAgentAccountReading, runningAgentGroups, runningAgentPools, runningAgentProvider, runningAgentTotal, runningAgentsQueryKey, sharedPoolUsage, shouldEnterProfileSwitch, shouldSettleProfileSwitch, statusFundingSummary }
 export {
   ActivityPanel,
   ChipUsagePopover,

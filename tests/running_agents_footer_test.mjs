@@ -5,8 +5,8 @@
  *  1. Pure: the identity/grouping/usage rules fed by the gateway's
  *     `subagent.list` payload. A provider is only what the row publishes; a
  *     model slug never proves a provider, and a cached pool figure is attached
- *     only when the row's stable account id matches this profile's inventory
- *     account exactly.
+ *     only when the child's stable account id matches this profile's single-
+ *     account inventory or an exact cached per-account snapshot.
  *  2. SSR: the shipped `RunningAgentsSection` renders real markup for the
  *     grouped rows (the real React server renderer from this repo).
  *  3. Mounted (jsdom + react-dom): the shipped `RunningAgentsFooter` issues ONE
@@ -247,7 +247,111 @@ const agent = (over = {}) => ({
   check('group: neither ambiguous credential borrows a pool figure', groups.every(g => g.usage === null), JSON.stringify(groups))
 }
 
-// ── 1c. SSR of the shipped section ──────────────────────────────────────────
+// ── 1c. Optional fleet pools: dedup without shared-usage arithmetic ─────────
+{
+  const rows = [
+    { id: 'a', model: 'grok-4', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI, goal: 'one' },
+    { id: 'b', model: 'grok-4-mini', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI, goal: 'two' },
+    { id: 'c', model: 'grok-4', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI, goal: 'three' },
+    // Defensive duplicate: normaliseRunningAgents also enforces this boundary.
+    { id: 'c', model: 'grok-4', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI, goal: 'duplicate' }
+  ]
+  const groups = ns.runningAgentGroups(rows, { providerRows: providers })
+  check('fleet setup: model rows remain distinct in the existing UX', groups.filter(group => group.provider === 'xai-oauth').length === 2, JSON.stringify(groups))
+  const pools = ns.runningAgentPools(rows, { providerRows: providers })
+  check('fleet dedup: one verified provider+account pool across models', pools.length === 1 && pools[0].key.includes('xai-oauth'), JSON.stringify(pools))
+  check('fleet dedup: agent count includes each child once across models', pools[0].count === 3 && pools[0].agentIds.length === 3, JSON.stringify(pools[0]))
+  check('fleet dedup: shared reading is neither repeated as a sum nor divided', pools[0].usage === '62% left' && pools[0].readings.length === 2, JSON.stringify(pools[0]))
+  check('fleet dedup: verified account and cached source are retained', pools[0].accountVerified === true && pools[0].accountLabel === 'Work Grok' && pools[0].source.length > 0, JSON.stringify(pools[0]))
+}
+
+{
+  const pools = ns.runningAgentPools([
+    { id: 'a', model: 'deepseek-chat', provider: 'deepseek', providerAccountId: ACCOUNT_DS },
+    { id: 'b', model: 'deepseek-reasoner', provider: 'deepseek', providerAccountId: ACCOUNT_DS },
+    { id: 'c', model: 'openrouter/auto', provider: 'openrouter', providerAccountId: ACCOUNT_OR }
+  ], { providerRows: providers })
+  const ds = pools.find(pool => pool.provider === 'deepseek')
+  const or = pools.find(pool => pool.provider === 'openrouter')
+  check('fleet accounts: two verified provider accounts stay separate', pools.length === 2 && ds.count === 2 && or.count === 1, JSON.stringify(pools))
+  check('fleet accounts: balances are per shared account, never a fleet total', ds.usage === '$5.31' && or.usage === '$12.50' && pools.every(pool => pool.usage !== '$17.81'), JSON.stringify(pools))
+}
+
+{
+  const exactAccounts = [{
+    id: 'deepseek', label: 'DeepSeek', available: true,
+    // This provider-wide figure must never be copied onto either account.
+    limits: [{ id: 'default', label: 'Ambiguous flat row', windows: [{ label: 'Window', remaining_percent: 99 }] }],
+    balances: [],
+    accounts: [
+      { identity_id: ACCOUNT_DS, label: 'DeepSeek main', fetched_at: '2026-12-20T00:00:00Z', source: 'balance_api', available: true, limits: [], balances: [{ amount: 5.31, currency: 'USD', unit: 'currency' }] },
+      { identity_id: ACCOUNT_OR, label: 'DeepSeek backup', fetched_at: '2026-12-20T00:00:00Z', source: 'balance_api', available: true, limits: [], balances: [{ amount: 2, currency: 'USD', unit: 'currency' }] }
+    ]
+  }]
+  const rows = [
+    { id: 'a', model: 'deepseek-chat', provider: 'deepseek', providerAccountId: ACCOUNT_DS },
+    { id: 'b', model: 'deepseek-reasoner', provider: 'deepseek', providerAccountId: ACCOUNT_DS },
+    { id: 'c', model: 'deepseek-chat', provider: 'deepseek', providerAccountId: ACCOUNT_OR }
+  ]
+  const groups = ns.runningAgentGroups(rows, { providerRows: exactAccounts })
+  check('fleet exact accounts: existing per-account snapshots verify both identities', groups.every(group => group.accountVerified) && groups.every(group => group.usage !== '99% left'), JSON.stringify(groups))
+  const pools = ns.runningAgentPools(rows, { providerRows: exactAccounts })
+  const main = pools.find(pool => pool.accountId === ACCOUNT_DS)
+  const backup = pools.find(pool => pool.accountId === ACCOUNT_OR)
+  check('fleet exact accounts: same-provider accounts dedup separately', pools.length === 2 && main.count === 2 && backup.count === 1, JSON.stringify(pools))
+  check('fleet exact accounts: each uses only its own cached figure and source', main.usage === '$5.31' && backup.usage === '$2.00' && pools.every(pool => pool.source === 'Provider account · balance_api'), JSON.stringify(pools))
+  check('fleet exact accounts: exact snapshot reader never falls back to the flat multi-account row', ns.runningAgentAccountReading({ providerAccountId: ACCOUNT_OR }, exactAccounts[0]).row.balances[0].amount === 2)
+}
+
+{
+  const modelRows = [{
+    id: 'openai-codex', label: 'Codex', available: true, accounts: [{ id: ACCOUNT_XAI, label: 'Codex shared' }],
+    limits: [
+      { id: 'default', label: 'Default', windows: [{ label: '5-hour', remaining_percent: 62 }] },
+      { id: 'spark', label: 'Spark', windows: [{ label: '5-hour', remaining_percent: 30 }] }
+    ],
+    balances: []
+  }]
+  const pools = ns.runningAgentPools([
+    { id: 'a', model: 'gpt-codex', provider: 'openai-codex', providerAccountId: ACCOUNT_XAI },
+    { id: 'b', model: 'gpt-codex-spark', provider: 'openai-codex', providerAccountId: ACCOUNT_XAI }
+  ], { providerRows: modelRows })
+  check('fleet model readings: one account retains two real model-specific figures', pools.length === 1 && pools[0].readings.length === 2 && new Set(pools[0].readings.map(reading => reading.text)).size === 2, JSON.stringify(pools))
+  check('fleet model readings: no arbitrary headline or summed percentage is chosen', pools[0].usage === null && pools[0].readings.every(reading => reading.model && reading.text), JSON.stringify(pools[0]))
+}
+
+{
+  const ambiguous = [{ id: 'xai-oauth', label: 'Two accounts', available: true, accounts: [{ id: ACCOUNT_XAI, label: 'One', source: 'pool', available: true, status: 'ok' }, { id: ACCOUNT_DS, label: 'Two', source: 'pool', available: true, status: 'ok' }], limits: [{ id: 'default', label: 'Ambiguous provider-wide pool', windows: [{ label: 'Window', remaining_percent: 62 }] }], balances: [] }]
+  const pools = ns.runningAgentPools([
+    { id: 'a', model: 'grok-4', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI },
+    { id: 'b', model: 'grok-4', provider: 'xai-oauth', providerAccountId: ACCOUNT_DS }
+  ], { providerRows: ambiguous })
+  check('fleet ambiguity: different account ids remain separate unknown groups', pools.length === 2 && new Set(pools.map(pool => pool.key)).size === 2, JSON.stringify(pools))
+  check('fleet ambiguity: no account label, source, history or provider-wide figure is borrowed', pools.every(pool => !pool.accountVerified && !pool.accountLabel && !pool.source && !pool.activity && pool.usage === null && pool.readings.length === 0), JSON.stringify(pools))
+}
+
+{
+  const pools = ns.runningAgentPools([
+    { id: 'a', model: 'grok-4', provider: 'xai-oauth' },
+    { id: 'b', model: 'grok-4', provider: 'xai-oauth' }
+  ], { providerRows: providers })
+  check('fleet unknown: missing identities never merge, even with the same provider and model', pools.length === 2 && pools.every(pool => pool.count === 1 && pool.usage === null && !pool.accountVerified), JSON.stringify(pools))
+}
+
+{
+  const unavailable = [{ ...providers[0], available: false, limits: [], balances: [], unavailable_reason: 'Usage unavailable.' }]
+  const pools = ns.runningAgentPools([
+    { id: 'a', model: 'grok-4', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI }
+  ], { providerRows: unavailable })
+  check('fleet unavailable: verified identity does not fabricate a reading', pools.length === 1 && pools[0].accountVerified && pools[0].usage === null && pools[0].readings.length === 0, JSON.stringify(pools))
+}
+
+{
+  check('fleet empty: an empty roster has no pools', ns.runningAgentPools([], { providerRows: providers }).length === 0)
+  check('fleet empty: null and malformed rosters have no pools', ns.runningAgentPools(null, { providerRows: providers }).length === 0 && ns.runningAgentPools([null, {}], { providerRows: providers }).length === 0)
+}
+
+// ── 1d. SSR of the shipped section ──────────────────────────────────────────
 const renderSection = groups => renderToStaticMarkup(
   jsxRuntime.jsx('div', { children: jsxRuntime.jsx(ns.RunningAgentsSection, { groups }) })
 )
@@ -277,6 +381,32 @@ const renderSection = groups => renderToStaticMarkup(
   const html = renderSection(ns.runningAgentGroups(rows, { providerRows: providers }))
   check('ssr: singular count is grammatical', html.includes('1 agent') && !html.includes('1 agents'), html.slice(0, 300))
 }
+{
+  const fleetProviders = [{
+    ...providers[0],
+    source: 'usage_api',
+    activity: {
+      range: '7d', requests: 4, usd: 4,
+      buckets: [{ from: '2026-12-19', usd: 1, requests: 1 }, { from: '2026-12-20', usd: 3, requests: 3 }]
+    }
+  }]
+  const rows = [
+    { id: 'a', model: 'grok-4', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI },
+    { id: 'b', model: 'grok-4-mini', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI },
+    { id: 'c', model: 'grok-4', provider: 'xai-oauth', providerAccountId: ACCOUNT_XAI },
+    { id: 'd', model: 'mystery-1' }
+  ]
+  const groups = ns.runningAgentGroups(rows, { providerRows: fleetProviders })
+  const pools = ns.runningAgentPools(rows, { providerRows: fleetProviders })
+  const html = renderToStaticMarkup(jsxRuntime.jsx(ns.RunningAgentsSection, { groups, pools }))
+  check('fleet ssr: summary is an optional closed disclosure', html.includes('data-fleet-summary="cached"') && html.includes('<summary') && !html.includes('<details open'), html.slice(0, 800))
+  check('fleet ssr: verified and unknown group counts are explicit', html.includes('1 verified') && html.includes('1 unknown') && html.includes('3 agents'), html.slice(0, 1000))
+  check('fleet ssr: verified account and source are attributed', html.includes('Account: Work Grok') && html.includes('Source: Provider account · usage_api'), html.slice(0, 1600))
+  check('fleet ssr: existing reported history is reused once for the deduped pool', (html.match(/data-usage-history="reported"/g) || []).length === 1, html.slice(0, 2200))
+  check('fleet ssr: unknown account remains separate and unfilled', html.includes('Account: unverified or ambiguous') && html.includes('No account figure or source is inferred'), html.slice(0, 2200))
+  check('fleet ssr: no forecast or per-agent accounting is invented', !/forecast|per-agent (?:cost|spend)|fleet total/i.test(html), html.slice(0, 2200))
+}
+
 {
   const groups = ns.runningAgentGroups(
     [{ id: 'a', model: 'grok-4', provider: 'xai-oauth' }],
@@ -406,7 +536,7 @@ async function mountedHarness() {
   const text = () => container.textContent
   const unmount = () => { ReactAct(() => { root.unmount() }); document.body.removeChild(container) }
   return {
-    mod, requests, queryConfigs, render, text, inAct, flush, unmount,
+    mod, requests, queryConfigs, container, render, text, inAct, flush, unmount,
     setData(key, data) {
       cache.set(keyOf(key), { data, isLoading: false, isError: false, isFetching: false, error: null, refetch: () => {} })
       ReactAct(() => notify(keyOf(key)))
@@ -454,6 +584,15 @@ const footerProps = (over = {}) => ({
   check('mounted: unverified worker stays explicitly unknown', h.text().includes('provider not reported'), h.text())
   check('mounted: no zeroed percentage is fabricated', !h.text().includes('0%'), h.text())
 
+  const fleet = h.container.querySelector('[data-fleet-summary]')
+  check('fleet mounted: cached summary starts tucked away', Boolean(fleet) && fleet.open === false, h.text())
+  check('fleet mounted: verified pool dedups the two workers', fleet?.querySelectorAll('[data-account-verified="true"]').length === 1 && fleet.textContent.includes('2 agents'), fleet?.textContent || '')
+  const requestsBeforeFleetToggle = h.requests.length
+  await h.inAct(async () => { fleet.querySelector('summary').click() })
+  check('fleet mounted: expanding is local UI only', fleet.open === true, h.text())
+  check('fleet mounted: expansion issues no extra request', h.requests.length === requestsBeforeFleetToggle && h.requests.filter(request => request.method === 'subagent.list').length === 1, JSON.stringify(h.requests.map(request => request.method)))
+  check('fleet mounted: no analytics query or polling lane was added', !h.queryConfigs.some(config => Array.isArray(config.key) && config.key.some(part => String(part).includes('fleet'))), JSON.stringify(h.queryConfigs.map(config => config.key)))
+
   // Completion: the next snapshot from the same read no longer has 'a'.
   h.setData(['jg-provider-usage', 'running-agents', 'local::default', 'sess-A'], ns.normaliseRunningAgents({ subagents: [
     agent({ subagent_id: 'b', model: 'grok-4', provider: 'xai-oauth', provider_account_id: ACCOUNT_XAI, goal: 'write docs' }),
@@ -478,10 +617,12 @@ const footerProps = (over = {}) => ({
   const listRequests = h.requests.filter(r => r.method === 'subagent.list')
   check('switch: B issues its own read', listRequests.length === 2 && listRequests[1].params.session_id === 'sess-B', JSON.stringify(listRequests.map(r => r.params)))
   check('switch: A’s worker is cleared while B loads', !h.text().includes('Running agents'), h.text())
+  check('fleet switch: A’s pool summary is also cleared', !h.container.querySelector('[data-fleet-summary]'), h.text())
 
   await h.inAct(async () => { first.resolve({ subagents: [agent({ subagent_id: 'z', model: 'late-model', provider: 'xai-oauth', provider_account_id: ACCOUNT_XAI })] }) })
   await h.flush()
   check('switch: a late A reply cannot reappear under B', !h.text().includes('late-model') && !h.text().includes('Running agents'), h.text())
+  check('fleet stale: a late A reply cannot restore its cached pool', !h.container.querySelector('[data-fleet-summary]') && !h.text().includes('Work Grok'), h.text())
 
   await h.inAct(async () => { listRequests[1].resolve({ subagents: [agent({ subagent_id: 'b1', model: 'deepseek-chat', provider: 'deepseek', provider_account_id: ACCOUNT_DS })] }) })
   await h.flush()
@@ -503,6 +644,7 @@ const footerProps = (over = {}) => ({
   const listRequests = h.requests.filter(r => r.method === 'subagent.list')
   check('source: another connection issues its own read', listRequests.length === 2 && listRequests[1].params.session_id === 'sess-A', JSON.stringify(listRequests.map(r => r.params)))
   check('source: the previous source’s roster is cleared', !h.text().includes('Running agents'), h.text())
+  check('fleet source: the previous source’s account and summary are cleared', !h.container.querySelector('[data-fleet-summary]') && !h.text().includes('Work Grok'), h.text())
   await h.inAct(async () => { listRequests[1].resolve({ subagents: [agent({ subagent_id: 'b', model: 'remote-model' })] }) })
   await h.flush()
   check('source: only the new source’s worker is shown', h.text().includes('remote-model') && !h.text().includes('grok-4'), h.text())
