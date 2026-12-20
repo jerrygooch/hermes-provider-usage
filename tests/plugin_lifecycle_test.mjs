@@ -207,10 +207,22 @@ async function harness(initial = {}) {
   const mountChip = async () => { await inAct(async () => { root.render(chipEl) }); await flush() }
   const mountPage = async () => { await inAct(async () => { root.render(pageEl) }); await flush() }
   const text = () => container.textContent
+  const chipState = () => {
+    const node = container.querySelector('[data-provider-usage-chip="true"]')
+    return {
+      text: node?.textContent || '',
+      sessionId: node?.getAttribute('data-session-id') || '',
+      provider: node?.getAttribute('data-provider') || '',
+      inspectedProvider: node?.getAttribute('data-inspected-provider') || '',
+      selectedProvider: node?.getAttribute('data-selected-provider') || '',
+      label: node?.getAttribute('data-provider-label') || '',
+      summary: node?.getAttribute('data-funding-summary') || ''
+    }
+  }
   const unmount = () => { ReactAct(() => { root.unmount() }); document.body.removeChild(container) }
 
   return {
-    mod, setState, emit, setQuery, queryResult: querySnap, requests, restCalls, text, inAct, mountChip, mountPage, unmount, flush,
+    mod, setState, emit, setQuery, queryResult: querySnap, requests, restCalls, text, chipState, inAct, mountChip, mountPage, unmount, flush,
     get queryCalls() { return queryCalls },
     get lastQueryKey() { return lastQueryKey },
     readonly: atoms,
@@ -261,15 +273,22 @@ const fixture = (account = 'default') => ({
   const reqB = h.requests[1]
   const sourceKey = 'local::default'
 
-  // B resolves first: the current session owns the provider.
+  // B resolves first: the current session owns the provider and every piece of
+  // chip state, not merely the per-session memory.
   await h.inAct(async () => { reqB.resolve({ info: { provider: 'anthropic' } }) })
   check('S2 current session B (anthropic) wins', h.rememberedSession('sess-B') === 'anthropic', h.rememberedSession('sess-B'))
-  check('S2 chip reflects B provider', h.text().includes('40% left'), h.text())
+  const currentB = h.chipState()
+  check('S2 chip reflects B provider', currentB.text.includes('40% left') && currentB.sessionId === 'sess-B' && currentB.provider === 'anthropic' && currentB.selectedProvider === 'anthropic' && currentB.label === 'Claude', JSON.stringify(currentB))
 
   // A resolves LATE for the superseded session: must be dropped, not applied.
   await h.inAct(async () => { reqA.resolve({ info: { provider: 'xai-oauth' } }) })
   check('S2 late response for superseded A does NOT win', h.rememberedSession('sess-B') === 'anthropic' && h.rememberedSession('sess-A') === '', `${h.rememberedSession('sess-B')}/${h.rememberedSession('sess-A')}`)
-  check('S2 chip stays on B provider after late A (no A-B reversal)', h.text().includes('40% left') && !h.text().includes('62% left'), h.text())
+  const lateA = h.chipState()
+  check('S2 chip stays on B provider after late A (no A-B reversal)', lateA.text.includes('40% left') && !lateA.text.includes('62% left'), lateA.text)
+  check('S2 late-A full chip state remains B with no stale selection', lateA.sessionId === 'sess-B' && lateA.provider === 'anthropic' && lateA.selectedProvider === 'anthropic' && lateA.inspectedProvider === '' && lateA.label === 'Claude' && lateA.summary.includes('40% left') && !lateA.summary.includes('62% left'), JSON.stringify(lateA))
+  // The closed-popover test double renders every row. Keep that current B
+  // account data visible: the race fix must not hide A's row to fake a pass.
+  check('S2 late-A protection preserves current B provider rows', h.text().includes('40% left') && h.text().includes('62% left'), h.text())
   h.unmount()
 }
 

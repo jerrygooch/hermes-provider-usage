@@ -21,6 +21,16 @@ import { jsx, jsxs } from 'react/jsx-runtime'
 import { useEffect, useRef, useState } from 'react'
 
 const REFRESH_MS = 60_000
+const DEFAULT_UI_PREFERENCES = Object.freeze({
+  density: 'compact',
+  showBars: true,
+  refreshMs: REFRESH_MS,
+  refreshSources: true,
+  expandedProvider: ''
+})
+const UI_PREFERENCE_CACHE = new Map()
+const UI_PREFERENCE_REVISIONS = new Map()
+let overviewLaunch = { provider: '', settings: false }
 const HAIRLINE = '1px solid var(--ui-stroke-tertiary)'
 // Route the "all providers" full page mounts at (Settings-style workspace page).
 const OVERVIEW_ROUTE = '/jg-provider-usage'
@@ -34,6 +44,75 @@ const PROFILE_SETTLE_MS = 12_000
 function profileScope(profile) {
   const value = String(profile || '').trim()
   return value || '__active__'
+}
+
+function scopedUiStorageKey(sourceId) {
+  return `provider-usage:ui:v1:${String(sourceId || '__active__')}`
+}
+
+function normaliseUiPreferences(value) {
+  const input = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+  const refreshMs = finiteNumber(input.refreshMs)
+  return {
+    density: input.density === 'comfortable' ? 'comfortable' : DEFAULT_UI_PREFERENCES.density,
+    showBars: typeof input.showBars === 'boolean' ? input.showBars : DEFAULT_UI_PREFERENCES.showBars,
+    refreshMs: [0, 60_000, 300_000].includes(refreshMs) ? refreshMs : DEFAULT_UI_PREFERENCES.refreshMs,
+    refreshSources: typeof input.refreshSources === 'boolean' ? input.refreshSources : DEFAULT_UI_PREFERENCES.refreshSources,
+    expandedProvider: normaliseProvider(input.expandedProvider)
+  }
+}
+
+// Local, source-qualified preferences only. Loading never gates provider
+// selection and saving never calls the account API. The module cache makes a
+// return to the same source synchronous; ctx.storage makes it durable.
+function useUiPreferences(ctx, sourceId) {
+  const scope = String(sourceId || '__active__')
+  const [state, setState] = useState(() => ({
+    scope,
+    values: normaliseUiPreferences(UI_PREFERENCE_CACHE.get(scope))
+  }))
+
+  useEffect(() => {
+    let alive = true
+    const cached = UI_PREFERENCE_CACHE.get(scope)
+    const revision = UI_PREFERENCE_REVISIONS.get(scope) || 0
+    setState({ scope, values: normaliseUiPreferences(cached) })
+    try {
+      Promise.resolve(ctx?.storage?.get?.(scopedUiStorageKey(scope)))
+        .then(stored => {
+          if (!alive || stored === undefined || stored === null) return
+          // A user selection made while storage was loading wins over the
+          // older snapshot; never undo that selection when the read resolves.
+          if ((UI_PREFERENCE_REVISIONS.get(scope) || 0) !== revision) return
+          const values = normaliseUiPreferences(stored)
+          UI_PREFERENCE_CACHE.set(scope, values)
+          setState({ scope, values })
+        })
+        .catch(() => {})
+    } catch {
+      // Storage is optional in older hosts; in-memory scoping still applies.
+    }
+    return () => { alive = false }
+  }, [ctx, scope])
+
+  const update = patch => {
+    const current = state.scope === scope ? state.values : normaliseUiPreferences(UI_PREFERENCE_CACHE.get(scope))
+    const values = normaliseUiPreferences({ ...current, ...(patch && typeof patch === 'object' ? patch : {}) })
+    UI_PREFERENCE_REVISIONS.set(scope, (UI_PREFERENCE_REVISIONS.get(scope) || 0) + 1)
+    UI_PREFERENCE_CACHE.set(scope, values)
+    setState({ scope, values })
+    try {
+      const saved = ctx?.storage?.set?.(scopedUiStorageKey(scope), values)
+      if (saved && typeof saved.catch === 'function') saved.catch(() => {})
+    } catch {
+      // A preference failure must not block selecting or reading cached data.
+    }
+  }
+
+  return {
+    values: state.scope === scope ? state.values : normaliseUiPreferences(UI_PREFERENCE_CACHE.get(scope)),
+    update
+  }
 }
 
 function normaliseProvider(value) {
@@ -226,26 +305,39 @@ function useActiveProvider(sessionId, initialProvider = '', ownerProfile = '', o
   const scope = providerScopeKey(ownerScopedKey || ownerSource || profileScope(ownerProfile), sessionId)
   const seeded = rememberedSessionProvider(sessionId) || (!sessionId ? rememberedProvider(ownerScopedKey) || normaliseProvider(initialProvider) : '')
   const [state, setState] = useState(() => ({ scope, provider: seeded }))
+  // Render-time scope authority closes the gap before effect cleanup: as soon as
+  // session B renders, a promise/event closing over session A is stale. The
+  // generation also protects same-scope effect replacements and reconnects.
+  const transition = useRef({ scope, generation: 0 })
+  if (transition.current.scope !== scope) {
+    transition.current = { scope, generation: transition.current.generation + 1 }
+  }
 
   useEffect(() => {
     let alive = true
+    const generation = transition.current.generation
+    const isCurrent = () => alive && transition.current.scope === scope && transition.current.generation === generation
     // A known chat keeps its own provider across focus changes. Never seed it
     // from another chat's last account, and never from the config default.
     const seed = rememberedSessionProvider(sessionId) || (!sessionId ? rememberedProvider(ownerScopedKey) || normaliseProvider(initialProvider) : '')
     setState({ scope, provider: seed })
 
     const accept = payload => {
+      if (!isCurrent()) return
       const reported = payload?.session_id || payload?.info?.session_id
       if (sessionId && reported && reported !== sessionId) return
       const value = providerFromPayload(payload)
-      if (!value || !alive) return
+      if (!value) return
+      // Check again immediately before the shared memory/state transition. No
+      // stale A response can restore A's provider or invalidate B's selection.
+      if (!isCurrent()) return
       if (sessionId) rememberSessionProvider(sessionId, value)
       else rememberProvider(ownerScopedKey, value)
       setState({ scope, provider: value })
     }
 
     const dispose = host.onEvent('session.info', event => {
-      if (!eventOwns(event, sessionId, ownerSource, ownerProfile)) return
+      if (!isCurrent() || !eventOwns(event, sessionId, ownerSource, ownerProfile)) return
       accept(event?.payload || {})
     })
 
@@ -256,7 +348,7 @@ function useActiveProvider(sessionId, initialProvider = '', ownerProfile = '', o
       void host
         .request('session.info', { session_id: sessionId })
         .then(response => {
-          if (!alive) return
+          if (!isCurrent()) return
           accept(payloadFromResponse(response))
         })
         .catch(() => {})
@@ -264,6 +356,9 @@ function useActiveProvider(sessionId, initialProvider = '', ownerProfile = '', o
 
     return () => {
       alive = false
+      if (transition.current.scope === scope && transition.current.generation === generation) {
+        transition.current.generation += 1
+      }
       dispose()
     }
   }, [sessionId, ownerProfile, ownerSource, ownerScopedKey, scope, initialProvider])
@@ -278,7 +373,7 @@ function useActiveProvider(sessionId, initialProvider = '', ownerProfile = '', o
 // traffic never hits vendor pages.
 let requestSourcesRefresh = false
 
-function useOverview(ctx, provider, model, fetchProfile, gateway, source) {
+function useOverview(ctx, provider, model, fetchProfile, gateway, source, refreshMs = REFRESH_MS) {
   return useQuery({
     queryKey: providerUsageQueryKey(fetchProfile, source),
     queryFn: () => {
@@ -295,7 +390,7 @@ function useOverview(ctx, provider, model, fetchProfile, gateway, source) {
     },
     enabled: gatewayReady(gateway) && Boolean(fetchProfile),
     staleTime: 15_000,
-    refetchInterval: REFRESH_MS,
+    refetchInterval: refreshMs > 0 ? refreshMs : false,
     retry: 1
   })
 }
@@ -698,6 +793,140 @@ function statusFundingSummary(row, model) {
     }
   }
   return compactFundingSummary(row, model)
+}
+
+// One normalized reading model feeds collapsed rows, expanded rows and the
+// picker. It never turns an absent reading into zero and never compares local
+// token totals with an account allowance. Bars always name their direction.
+function measuredWindowRatio(window) {
+  const remaining = finiteNumber(window?.remaining_percent)
+  if (remaining != null) return Math.max(0, Math.min(100, remaining))
+  const used = finiteNumber(window?.used)
+  const limit = finiteNumber(window?.limit)
+  if (used != null && limit != null && limit > 0) {
+    return Math.max(0, Math.min(100, 100 - (used / limit) * 100))
+  }
+  return null
+}
+
+function providerReadings(row, model = '') {
+  const selected = selectLimit(row, model)
+  const governing = governingWindows(row, model)
+  let windows = governing.windows.length > 0
+    ? governing.windows
+    : (Array.isArray(selected?.windows) ? selected.windows : [])
+  if (windows.length === 0 && !selected) {
+    windows = (Array.isArray(row?.limits) ? row.limits : [])
+      .flatMap(limit => Array.isArray(limit?.windows) ? limit.windows : [])
+  }
+  const quotas = windows
+    .filter(window => window && typeof window === 'object')
+    .map(window => ({
+      kind: 'quota',
+      label: cleanWindowLabel(window),
+      value: windowValueSummary(window),
+      unit: measuredWindowRatio(window) != null && finiteNumber(window?.remaining_percent) == null && finiteNumber(window?.used) != null
+        ? windowUnitLabel(window)
+        : '%',
+      barPercent: measuredWindowRatio(window),
+      derivedFromUnits: finiteNumber(window?.remaining_percent) == null && measuredWindowRatio(window) != null,
+      resetAt: window?.reset_at || window?.resets_at || window?.renewal_at || null,
+      blocked: round(window?.remaining_percent) === 0
+    }))
+    .filter(reading => reading.value !== 'Unavailable' || reading.barPercent != null)
+  const balance = preferredBalance(row)
+  const balances = balance && finiteNumber(balance.amount) != null
+    ? [{ kind: 'balance', label: balance.label || 'Balance', value: money(balance), unit: balance.unit || balance.currency || 'currency not reported', barPercent: null }]
+    : []
+  const localWindows = Array.isArray(row?.local_usage?.windows) ? row.local_usage.windows : []
+  const local = localWindows.find(entry => entry?.id === 'monthly') || localWindows[localWindows.length - 1]
+  const requests = finiteNumber(local?.requests)
+  const tokens = finiteNumber(local?.total_tokens)
+  const localReadings = local && (requests != null || tokens != null)
+    ? [{
+        kind: 'local',
+        label: `${local.short_label || local.label || 'Local'} local activity`,
+        value: [requests != null ? `${requests.toLocaleString()} reqs` : null, tokens != null ? `${formatTokens(tokens)} tokens` : null].filter(Boolean).join(' · '),
+        unit: 'local device totals',
+        barPercent: null
+      }]
+    : []
+  return [...quotas, ...balances, ...localReadings]
+}
+
+function providerBadges(row, model = '') {
+  const readings = providerReadings(row, model)
+  const badges = []
+  if (readings.some(reading => reading.kind === 'quota')) badges.push({ label: 'Measured quota', variant: 'success' })
+  if (readings.some(reading => reading.kind === 'balance')) badges.push({ label: 'Balance', variant: 'outline' })
+  if (readings.some(reading => reading.kind === 'local')) badges.push({ label: 'Local estimate', variant: 'outline' })
+  if (row?.definition) badges.push({ label: definitionStateMeta(row)?.label || 'Definition', variant: definitionStateMeta(row)?.variant || 'outline' })
+  if (badges.length === 0) badges.push({ label: row?.available ? 'Connected · no meter' : 'Unavailable', variant: row?.available ? 'outline' : 'muted' })
+  return badges.slice(0, 3)
+}
+
+function providerSourceLabel(row) {
+  if (!row) return 'Source unavailable'
+  if (row.id === 'openai-codex') {
+    return row.source === 'usage_api' ? 'ChatGPT/Codex account usage API' : `ChatGPT/Codex · ${row.source || 'source not reported'}`
+  }
+  if (row.id === 'ollama-cloud') {
+    if (!row.available && !rowHasFunding(row)) return 'Ollama account source unavailable'
+    const sources = []
+    if (row.source === 'usage_api' || (Array.isArray(row.limits) && row.limits.length > 0) || row.activity) sources.push('Ollama /api/usage')
+    if (dollarWindow(row) || (Array.isArray(row.balances) && row.balances.length > 0)) sources.push('/api/balance')
+    return sources.length > 0 ? sources.join(' + ') : `Ollama · ${row.source || 'source not reported'}`
+  }
+  if (row.id === 'google-ai-ultra') {
+    const account = (Array.isArray(row.limits) && row.limits.length > 0) || (Array.isArray(row.balances) && row.balances.length > 0)
+    return [account ? 'Google account usage response' : null, row.local_usage ? 'This Hermes device · local state.db' : null, !account && !row.local_usage ? 'Google OAuth status · quota unavailable' : null].filter(Boolean).join(' + ')
+  }
+  if (row.local_usage && !rowHasFunding({ ...row, local_usage: null })) return 'This Hermes device · local state.db'
+  if (row.definition) return 'Read-only provider definition'
+  return row.source ? `Provider account · ${row.source}` : 'Provider account · source not reported'
+}
+
+function nextConstraint(row, model = '') {
+  const session = row?.oauth_session
+  if (session?.expired) return { constraint: 'Sign-in expired', replenishment: 'Re-authentication required; no quota replenishment inferred' }
+  if (session?.cooldown_reset_at) {
+    return {
+      constraint: 'Monthly pool cooldown is active',
+      replenishment: `Replenishment ${formatWhen(session.cooldown_reset_at) || 'time unavailable'}`
+    }
+  }
+  const windows = (Array.isArray(row?.limits) ? row.limits : [])
+    .flatMap(limit => (Array.isArray(limit?.windows) ? limit.windows : []).map(window => ({ window, limit })))
+  const measured = windows
+    .map(entry => ({ ...entry, ratio: measuredWindowRatio(entry.window) }))
+    .filter(entry => entry.ratio != null)
+    .sort((a, b) => a.ratio - b.ratio)
+  const blocked = windows.find(entry => entry.limit?.allowed === false || entry.limit?.limit_reached === true)
+  const chosen = measured[0] || blocked
+  if (chosen) {
+    const resetAt = chosen.window?.reset_at || chosen.window?.resets_at || chosen.window?.renewal_at
+    return {
+      constraint: `${cleanWindowLabel(chosen.window)} · ${windowValueSummary(chosen.window)}`,
+      replenishment: resetAt ? `Replenishment ${formatWhen(resetAt) || 'time unavailable'}` : chosen.window?.rolling ? 'Rolling replenishment; exact next amount not reported' : 'Replenishment not reported'
+    }
+  }
+  if (preferredBalance(row)) return { constraint: 'No measured quota window', replenishment: 'Balance replenishment not reported' }
+  if (row?.local_usage) return { constraint: 'Account constraint unavailable', replenishment: 'Local activity cannot predict account replenishment' }
+  return { constraint: row?.available ? 'No measured constraint reported' : 'Constraint unavailable', replenishment: 'Replenishment unavailable' }
+}
+
+function readingTrust(row, stale = false) {
+  const readings = providerReadings(row)
+  const account = readings.some(reading => reading.kind === 'quota' || reading.kind === 'balance')
+  const local = readings.some(reading => reading.kind === 'local') || Boolean(row?.local_usage)
+  const basis = account && local
+    ? 'Account readings and this-device estimates are separate; neither fills gaps in the other.'
+    : account
+      ? 'Measured from the provider account response; unavailable fields stay unknown.'
+      : local
+        ? 'Local estimate only — not Google account quota or a remaining allowance.'
+        : 'No measured account reading is available; no allowance is inferred.'
+  return `${stale ? 'Stale last successful read. ' : ''}${basis}`
 }
 
 function coverageRowText(row) {
@@ -1470,6 +1699,9 @@ function ActivityPanel({ activity, compact = false }) {
         : null,
       buckets.length > 0
         ? jsx('div', {
+            role: 'list',
+            'aria-label': `Activity history for the last ${activity.range || '7d'}`,
+            'data-usage-history': 'reported',
             style: { display: 'flex', alignItems: 'flex-end', gap: 3, height: compact ? 22 : 28 },
             children: buckets.map((entry, index) => {
               const value = Number(entry.usd) || 0
@@ -1482,6 +1714,8 @@ function ActivityPanel({ activity, compact = false }) {
                 Number.isFinite(count) && count > 0 ? `${count.toLocaleString()} requests` : null
               ].filter(Boolean).join(' · ')
               return jsx('div', {
+                role: 'listitem',
+                'aria-label': tip || 'Reported activity bucket',
                 title: tip,
                 style: {
                   flex: 1,
@@ -2230,7 +2464,236 @@ function StaleFiguresNote({ stale = false, inset = false }) {
   })
 }
 
-function ActiveProvider({ row, model, ctx, profile }) {
+function ProviderUsageStyles() {
+  return jsx('style', {
+    children: `
+      .jg-provider-usage {
+        --jg-provider-row: var(--ui-bg-card, var(--ui-bg-secondary));
+        --jg-provider-track: var(--ui-bg-quaternary, var(--ui-bg-tertiary));
+        --jg-provider-focus: var(--ui-focus-ring, var(--ui-accent));
+        --jg-provider-compact-gap: 6px;
+        --jg-provider-compact-pad: 9px 11px;
+        --jg-provider-comfortable-gap: 10px;
+        --jg-provider-comfortable-pad: 13px 15px;
+      }
+      .jg-provider-usage button:focus-visible,
+      .jg-provider-usage select:focus-visible,
+      .jg-provider-usage [tabindex]:focus-visible {
+        outline: 2px solid var(--jg-provider-focus);
+        outline-offset: 2px;
+      }
+      .jg-provider-usage [data-density='compact'] { gap: var(--jg-provider-compact-gap); }
+      .jg-provider-usage [data-density='comfortable'] { gap: var(--jg-provider-comfortable-gap); }
+      @media (prefers-color-scheme: light) {
+        .jg-provider-usage { --jg-provider-subtle: var(--ui-bg-tertiary, #f4f4f5); }
+      }
+      @media (prefers-color-scheme: dark) {
+        .jg-provider-usage { --jg-provider-subtle: var(--ui-bg-tertiary, #18181b); }
+      }
+    `
+  })
+}
+
+function ProviderBadgeList({ row, model = '' }) {
+  return jsx('span', {
+    style: { display: 'inline-flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' },
+    children: providerBadges(row, model).map(badge => jsx(Badge, {
+      variant: badge.variant,
+      size: 'xs',
+      style: badge.variant === 'outline' || badge.variant === 'muted' ? { color: 'var(--ui-text-secondary)' } : undefined,
+      children: badge.label
+    }, `${badge.label}-${badge.variant}`))
+  })
+}
+
+function ProviderReadingSummary({ row, model = '', compact = true, showBars = true }) {
+  const readings = providerReadings(row, model)
+  return jsxs('section', {
+    'aria-label': `${row?.label || 'Provider'} essential readings`,
+    'data-provider-reading': row?.id || 'unknown',
+    'data-density': compact ? 'compact' : 'comfortable',
+    style: { display: 'grid', gap: compact ? 6 : 9, minWidth: 0 },
+    children: [
+      jsx(ProviderBadgeList, { row, model }, 'badges'),
+      readings.length > 0
+        ? jsx('div', {
+            style: { display: 'grid', gap: compact ? 5 : 7 },
+            children: readings.slice(0, compact ? 3 : readings.length).map((reading, index) => jsxs('div', {
+              'data-reading-kind': reading.kind,
+              style: { display: 'grid', gap: 3, minWidth: 0 },
+              children: [
+                jsxs('div', {
+                  style: { display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+                  children: [
+                    jsx('span', { style: { ...textSecondary, fontSize: compact ? 10 : 11, fontWeight: 550 }, children: reading.label }, 'label'),
+                    jsx('strong', { style: { ...textPrimary, fontSize: compact ? 10.5 : 12, fontVariantNumeric: 'tabular-nums' }, children: reading.value || 'Unavailable' }, 'value')
+                  ]
+                }, 'reading'),
+                showBars && reading.barPercent != null
+                  ? jsx('div', {
+                      role: 'progressbar',
+                      'aria-label': `${reading.label} remaining${reading.derivedFromUnits ? ', calculated from reported units' : ''}`,
+                      'aria-valuemin': 0,
+                      'aria-valuemax': 100,
+                      'aria-valuenow': Math.round(reading.barPercent),
+                      'aria-valuetext': `${reading.value}; ${reading.unit}`,
+                      style: { height: compact ? 4 : 5, borderRadius: 999, overflow: 'hidden', background: 'var(--jg-provider-track)' },
+                      children: jsx('div', { style: { width: `${reading.barPercent}%`, height: '100%', borderRadius: 999, background: reading.barPercent <= 15 ? 'var(--ui-orange)' : 'var(--ui-accent)' } })
+                    }, 'bar')
+                  : null,
+                jsx('span', { style: { ...textSecondary, fontSize: 9, lineHeight: 1.35 }, children: `Units: ${reading.unit}` }, 'units')
+              ]
+            }, `${reading.kind}-${reading.label}-${index}`))
+          }, 'readings')
+        : jsx('span', { style: { ...textSecondary, fontSize: 10.5, lineHeight: 1.45 }, children: row?.unavailable_reason || (row?.available ? 'Connected, but no quota, balance, or local estimate was reported.' : 'Usage and balance unavailable.') }, 'unavailable')
+    ]
+  })
+}
+
+function ProviderTrustDetails({ row, model = '', stale = false }) {
+  if (!row) return null
+  const next = nextConstraint(row, model)
+  return jsxs('section', {
+    'aria-label': 'Next constraint and reading trust',
+    'data-reading-trust': 'true',
+    style: { display: 'grid', gap: 5, paddingTop: 10, borderTop: HAIRLINE },
+    children: [
+      jsx(SectionLabel, { children: 'Next constraint' }, 'label'),
+      jsx('strong', { style: { ...textPrimary, fontSize: 11, lineHeight: 1.45 }, children: next.constraint }, 'constraint'),
+      jsx('span', { style: { ...textSecondary, fontSize: 10, lineHeight: 1.45 }, children: next.replenishment }, 'replenishment'),
+      jsx('span', { 'data-provider-source': row.id, style: { ...textSecondary, fontSize: 10, lineHeight: 1.45, overflowWrap: 'anywhere' }, children: `Source: ${providerSourceLabel(row)}` }, 'source'),
+      jsx('span', { style: { ...textSecondary, fontSize: 10, lineHeight: 1.45 }, children: `Reading trust: ${readingTrust(row, stale)}` }, 'trust')
+    ]
+  })
+}
+
+// Provider inspection is local UI state. Choosing a row never changes the
+// overview query key and never waits for a fetch. Radix supplies the popover
+// focus scope; these handlers add listbox navigation and deterministic return.
+function ProviderPicker({ rows, selectedId, onSelect, model = '', label = 'Provider' }) {
+  const items = Array.isArray(rows) ? rows.filter(row => row?.id) : []
+  const [open, setOpen] = useState(false)
+  const triggerRef = useRef(null)
+  const optionRefs = useRef([])
+  const wasOpen = useRef(false)
+  const selectedIndex = Math.max(0, items.findIndex(row => row.id === selectedId))
+  const selected = items[selectedIndex] || null
+
+  useEffect(() => {
+    if (open) {
+      wasOpen.current = true
+      optionRefs.current[selectedIndex]?.focus()
+    } else if (wasOpen.current) {
+      wasOpen.current = false
+      triggerRef.current?.focus()
+    }
+  }, [open, selectedIndex])
+
+  if (items.length === 0) return null
+  const choose = id => {
+    setOpen(false)
+    if (typeof onSelect === 'function') onSelect(id)
+  }
+  const optionKey = (event, index) => {
+    let next = null
+    if (event.key === 'ArrowDown') next = (index + 1) % items.length
+    else if (event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = items.length - 1
+    else if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      setOpen(false)
+      return
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      choose(items[index].id)
+      return
+    } else return
+    event.preventDefault()
+    optionRefs.current[next]?.focus()
+  }
+
+  return jsxs(Popover, {
+    open,
+    onOpenChange: setOpen,
+    children: [
+      jsx(PopoverTrigger, {
+        asChild: true,
+        children: jsxs(Button, {
+          ref: triggerRef,
+          type: 'button',
+          variant: 'secondary',
+          size: 'xs',
+          'aria-label': `${label}: ${selected?.label || 'choose provider'}`,
+          'aria-haspopup': 'listbox',
+          'aria-expanded': open,
+          onKeyDown: event => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              setOpen(true)
+            }
+          },
+          style: { width: '100%', justifyContent: 'space-between', gap: 8, textAlign: 'left' },
+          children: [
+            jsx('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: selected?.label || 'Choose provider' }, 'label'),
+            jsx(ProviderBadgeList, { row: selected, model }, 'badges')
+          ]
+        })
+      }, 'trigger'),
+      jsx(PopoverContent, {
+        align: 'start',
+        side: 'bottom',
+        sideOffset: 4,
+        collisionPadding: 8,
+        style: { width: 330, maxWidth: 'calc(100vw - 24px)', maxHeight: 360, overflowY: 'auto', padding: 5 },
+        children: jsx('div', {
+          role: 'listbox',
+          'aria-label': 'Choose provider to inspect',
+          style: { display: 'grid', gap: 3 },
+          children: items.map((row, index) => jsxs('button', {
+            ref: node => { optionRefs.current[index] = node },
+            type: 'button',
+            role: 'option',
+            'aria-selected': row.id === selectedId,
+            'data-provider-option': row.id,
+            onClick: () => choose(row.id),
+            onKeyDown: event => optionKey(event, index),
+            style: {
+              display: 'grid', gap: 4, width: '100%', padding: '8px 9px', border: 0,
+              borderRadius: 5, background: row.id === selectedId ? 'var(--jg-provider-subtle)' : 'transparent',
+              color: 'var(--ui-text-primary)', cursor: 'pointer', textAlign: 'left'
+            },
+            children: [
+              jsx('span', { style: { fontSize: 11, fontWeight: 600 }, children: row.label || row.id }, 'label'),
+              jsx(ProviderBadgeList, { row, model }, 'badges'),
+              jsx('span', { style: { ...textSecondary, fontSize: 9.5, lineHeight: 1.4 }, children: compactFundingSummary(row, model) }, 'summary')
+            ]
+          }, row.id))
+        })
+      }, 'content')
+    ]
+  })
+}
+
+function SettingsEntry({ open = false, onClick, buttonRef = null }) {
+  return jsxs(Button, {
+    ref: buttonRef,
+    type: 'button',
+    variant: 'ghost',
+    size: 'xs',
+    'aria-label': open ? 'Close Provider Usage settings' : 'Open Provider Usage settings',
+    'aria-expanded': open,
+    onClick: () => { haptic('tap'); if (typeof onClick === 'function') onClick() },
+    style: { flex: '0 0 auto', WebkitAppRegion: 'no-drag' },
+    children: [
+      jsx(icons.Settings, { 'aria-hidden': true, style: { width: 13, height: 13 } }, 'gear'),
+      jsx('span', { children: 'Settings' }, 'label')
+    ]
+  })
+}
+
+function ActiveProvider({ row, model, ctx, profile, isActive = true, preferences = DEFAULT_UI_PREFERENCES, stale = false }) {
   const state = fundingState(row, model)
   const plan = row?.plan || (state.kind === 'balance' ? 'API credits' : 'Account usage')
   const codexFallback = row?.id === 'openai-codex' && state.kind === 'balance' && state.fallback
@@ -2259,9 +2722,12 @@ function ActiveProvider({ row, model, ctx, profile }) {
           : row?.unavailable_reason || 'No usage data is exposed.'
 
   return jsxs('section', {
+    className: 'jg-provider-usage',
     'aria-labelledby': 'provider-usage-active-heading',
+    'data-expanded-provider': row?.id || '',
     style: { borderBottom: HAIRLINE, padding: '18px' },
     children: [
+      jsx(ProviderUsageStyles, {}, 'tokens'),
       jsxs('div', {
         style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 },
         children: [
@@ -2286,13 +2752,19 @@ function ActiveProvider({ row, model, ctx, profile }) {
               })
             ]
           }),
-          jsx(Badge, { variant: 'default', size: 'xs', children: 'ACTIVE' })
+          jsx(Badge, { variant: 'default', size: 'xs', children: isActive ? 'ACTIVE' : 'EXPANDED' })
         ]
       }),
+      jsx(ProviderReadingSummary, {
+        row,
+        model,
+        compact: preferences.density === 'compact',
+        showBars: preferences.showBars
+      }, 'essential-readings'),
       jsxs('div', {
         style: { borderLeft: '2px solid var(--ui-accent)', marginTop: 15, padding: '2px 0 2px 12px', display: 'grid', gap: 2 },
         children: [
-          jsx('span', { style: { ...textSecondary, fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.07em' }, children: 'Current request funding' }),
+          jsx('span', { style: { ...textSecondary, fontSize: 9, textTransform: 'uppercase', letterSpacing: '0.07em' }, children: isActive ? 'Current request funding' : 'Expanded account reading' }),
           jsx('strong', { style: { ...textPrimary, fontSize: codexFallback ? 16 : 18, lineHeight: 1.3, fontVariantNumeric: 'tabular-nums' }, children: fundingHeadline }),
           jsx('span', { style: { ...textSecondary, fontSize: 10, lineHeight: 1.45 }, children: fundingDetail }),
           row?.id === 'xai-oauth' && legacyPlanNote(row?.plan)
@@ -2308,33 +2780,54 @@ function ActiveProvider({ row, model, ctx, profile }) {
         style: { display: 'grid', gap: 10, marginTop: 17 },
         children: [
           jsx(SectionLabel, { aside: plan, children: 'Account limits & credits' }),
-          jsx(AllProviderMetrics, { row, complete: true })
+          jsx(AllProviderMetrics, { row, complete: true }),
+          jsx(ProviderTrustDetails, { row, model, stale }, 'reading-trust')
         ]
       })
     ]
   })
 }
 
-function ProviderDisclosure({ row, ctx, profile }) {
+function ProviderDisclosure({ row, ctx, profile, model = '', expandedProvider, onExpand, preferences = DEFAULT_UI_PREFERENCES, stale = false }) {
   const [open, setOpen] = useState(false)
-  const summary = compactFundingSummary(row, '')
+  const triggerRef = useRef(null)
+  const controlled = typeof expandedProvider === 'string'
+  const expanded = controlled ? expandedProvider === row.id : open
+  const compact = preferences.density === 'compact'
+  const toggle = () => {
+    haptic('tap')
+    if (controlled) {
+      if (typeof onExpand === 'function') onExpand(expanded ? '' : row.id)
+    } else setOpen(value => !value)
+  }
   return jsxs('div', {
-    style: { border: '1px solid var(--ui-stroke-tertiary)', borderRadius: 8, background: 'var(--ui-bg-card)', overflow: 'hidden' },
+    className: 'jg-provider-usage',
+    'data-provider-row': row.id,
+    'data-density': preferences.density,
+    onKeyDown: event => {
+      if (event.key === 'Escape' && expanded) {
+        event.preventDefault()
+        if (controlled) {
+          if (typeof onExpand === 'function') onExpand('')
+        } else setOpen(false)
+        triggerRef.current?.focus()
+      }
+    },
+    style: { border: '1px solid var(--ui-stroke-tertiary)', borderRadius: 8, background: 'var(--jg-provider-row)', overflow: 'hidden' },
     children: [
+      jsx(ProviderUsageStyles, {}, 'tokens'),
       jsx(RowButton, {
-        'aria-expanded': open,
-        'aria-label': `${open ? 'Collapse' : 'Expand'} ${row.label}`,
-        onClick: () => {
-          haptic('tap')
-          setOpen(value => !value)
-        },
+        ref: triggerRef,
+        'aria-expanded': expanded,
+        'aria-label': `${expanded ? 'Collapse' : 'Expand'} ${row.label}`,
+        onClick: toggle,
         style: {
           width: '100%',
           display: 'grid',
-          gridTemplateColumns: 'minmax(0, 1fr) auto auto',
+          gridTemplateColumns: 'minmax(0, 1fr) auto',
           alignItems: 'center',
-          gap: 10,
-          padding: '11px 13px',
+          gap: compact ? 7 : 10,
+          padding: compact ? 'var(--jg-provider-compact-pad)' : 'var(--jg-provider-comfortable-pad)',
           border: 0,
           background: 'transparent',
           color: 'inherit',
@@ -2351,24 +2844,32 @@ function ProviderDisclosure({ row, ctx, profile }) {
                   style: { display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 },
                   children: [
                     jsx(StatusDot, { tone: row.available ? 'good' : 'muted' }),
-                    jsx('span', { style: { ...textPrimary, fontSize: 12, fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: row.label }),
-                    jsx(DefinitionBadge, { row }, 'definition-state')
+                    jsx('span', { style: { ...textPrimary, fontSize: 12, fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: row.label })
                   ]
                 }),
                 jsx('span', { style: { ...textSecondary, paddingLeft: 13, fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: row.plan || (row.capability === 'balance' ? 'API credits' : 'Account usage') })
               ]
             }),
-            jsx('strong', { style: { ...textSecondary, fontSize: 11, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }, children: summary }),
-            jsx(open ? icons.ChevronDown : icons.ChevronRight, { 'aria-hidden': true, style: { width: 14, height: 14, color: 'var(--ui-text-quaternary)' } })
+            jsx(expanded ? icons.ChevronDown : icons.ChevronRight, { 'aria-hidden': true, style: { width: 14, height: 14, color: 'var(--ui-text-tertiary)' } })
           ]
         })
       }),
-      jsx('div', { style: { padding: '0 13px 8px' }, children: jsx(ManageLinks, { links: row?.manage_links, ctx }) }, 'manage'),
-      row?.id === 'openai-codex'
-        ? jsx('div', { style: { padding: '0 13px 10px' }, children: jsx(CodexResetPanel, { row, ctx, profile }) }, 'codex-reset')
-        : null,
-      open
-        ? jsx('div', { style: { padding: '0 13px 13px' }, children: jsx(AllProviderMetrics, { row }) })
+      jsx('div', {
+        style: { padding: compact ? '0 11px 9px' : '0 15px 13px', minWidth: 0 },
+        children: jsx(ProviderReadingSummary, { row, model, compact, showBars: preferences.showBars })
+      }, 'essential-readings'),
+      expanded
+        ? jsxs('div', {
+            style: { padding: '0 13px 13px', display: 'grid', gap: 10 },
+            children: [
+              jsx(ManageLinks, { links: row?.manage_links, ctx }, 'manage'),
+              row?.id === 'openai-codex'
+                ? jsx(CodexResetPanel, { row, ctx, profile }, 'codex-reset')
+                : null,
+              jsx(AllProviderMetrics, { row, complete: true }, 'metrics'),
+              jsx(ProviderTrustDetails, { row, model, stale }, 'reading-trust')
+            ]
+          }, 'expanded')
         : null
     ]
   })
@@ -2420,7 +2921,8 @@ function LimitedProviders({ rows }) {
   })
 }
 
-function openOverview(ctx) {
+function openOverview(ctx, provider = '', settings = false) {
+  overviewLaunch = { provider: normaliseProvider(provider), settings: settings === true }
   // Full workspace page (Settings-style): every provider, all windows, resets,
   // balances, and metadata. Feature-detect navigate; older builds fall back to
   // a docked workspace tab. Do not stamp the chat's provider onto the profile
@@ -2433,7 +2935,7 @@ function openOverview(ctx) {
     host.openWorkspace('jg-provider-usage-overview', {
       title: 'Provider usage',
       minWidth: 400,
-      render: () => jsx(ProviderUsagePage, { ctx })
+      render: () => jsx(ProviderUsagePage, { ctx, initialProvider: provider, initialSettingsOpen: settings })
     })
     return
   }
@@ -2485,10 +2987,15 @@ function GatedUsageChip({ scope }) {
 function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
   const ready = gatewayReady(gateway)
   const provider = useActiveProvider(sessionId, '', scope.fetchProfile, scope.ownerConnection, scope.sourceId)
-  const query = useOverview(ctx, provider, model, scope.fetchProfile, gateway, scope.sourceId)
+  const ui = useUiPreferences(ctx, scope.sourceId)
+  const query = useOverview(ctx, provider, model, scope.fetchProfile, gateway, scope.sourceId, ui.values.refreshMs)
   const matched = accountMatches(query.data, scope.fetchProfile, scope.activeProfile) ? query.data : null
   const setup = focusSetup(matched)
-  const row = setup ? null : activeRow(matched, provider)
+  const providerRows = mergeOpenCodeRows(setup ? [] : (Array.isArray(matched?.providers) ? matched.providers : []), provider)
+  const [inspection, setInspection] = useState({ source: '', session: '', active: '', provider: '' })
+  const inspectedProvider = inspection.source === scope.sourceId && inspection.session === (sessionId || '') && inspection.active === provider ? inspection.provider : ''
+  const selectedProvider = inspectedProvider || provider
+  const row = setup ? null : activeRow({ ...matched, providers: providerRows }, selectedProvider)
   const state = fundingState(row, model)
   const switching = useSwitchingOverride(scope.fetchProfile, ready)
   const backendGone = ready && Boolean(query.isError) && !row && isBackendNotEnabled(query.error)
@@ -2497,8 +3004,8 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
   // endpoint, a renamed id, or a provider the backend did not list). Saying only
   // "unavailable" hides which side is wrong, so name the provider and what shipped.
   const rowIds = matched ? (matched.providers || []).map(item => item?.id).filter(Boolean) : []
-  const missingRow = Boolean(matched) && Boolean(provider) && !row
-  const label = setup ? 'Setup' : row ? compactProviderLabel(row) : missingRow ? compactProviderLabel({ id: provider }) : 'Usage'
+  const missingRow = Boolean(matched) && Boolean(selectedProvider) && !row
+  const label = setup ? 'Setup' : row ? compactProviderLabel(row) : missingRow ? compactProviderLabel({ id: selectedProvider }) : 'Usage'
 
   let summary = 'unavailable'
   if (setup) summary = 'setup required'
@@ -2514,7 +3021,7 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
   const description = setup
     ? `${setup.summary} ${setup.action} ${setup.verify}`
     : missingRow
-    ? `${provider} is not in this response (it reports: ${rowIds.join(', ') || 'no providers'}). Open Provider usage for the full list.`
+    ? `${selectedProvider} is not in this response (it reports: ${rowIds.join(', ') || 'no providers'}). Open Provider usage for the full list.`
     : chipDescription(row, model, matched, switching, ready, refetchError, scope, backendGone)
 
   const Icon = state.kind === 'balance' ? icons.CreditCard : icons.Activity
@@ -2523,7 +3030,10 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
 
   return jsxs(Popover, {
     open: popoverOpen,
-    onOpenChange: setPopoverOpen,
+    onOpenChange: next => {
+      setPopoverOpen(next)
+      if (!next) setInspection({ source: '', session: '', active: '', provider: '' })
+    },
     children: [
       jsx(Tip, {
         label: description,
@@ -2534,6 +3044,13 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
             variant: 'ghost',
             size: 'micro',
             'aria-label': description,
+            'data-provider-usage-chip': 'true',
+            'data-session-id': sessionId || '',
+            'data-provider': provider || '',
+            'data-inspected-provider': inspectedProvider || '',
+            'data-selected-provider': selectedProvider || '',
+            'data-provider-label': label,
+            'data-funding-summary': summary,
             onClick: () => haptic('tap'),
             style: { maxWidth: 230, fontVariantNumeric: 'tabular-nums' },
             children: [
@@ -2544,21 +3061,31 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
         })
       }),
       jsx(PopoverContent, {
+        className: 'jg-provider-usage',
+        role: 'dialog',
+        'aria-label': 'Provider usage details',
         align: 'end',
         side: 'top',
         sideOffset: 8,
         collisionPadding: 8,
         style: { width: 356, maxHeight: 'min(84vh, 520px)', overflowY: 'auto', overflowX: 'hidden', padding: 0 },
-        children: jsx(ChipUsagePopover, {
+        children: jsxs('div', {
+          children: [
+            jsx(ProviderUsageStyles, {}, 'tokens'),
+            jsx(ChipUsagePopover, {
           ctx,
           model,
           scope,
           row,
+          rows: providerRows,
+          setup,
           state,
           query,
           backendGone,
           stale: figuresAreStale({ switching, ready, refetchError, payload: matched, row }),
-          provider: provider || row?.id,
+          refreshSources: ui.values.refreshSources,
+          preferences: ui.values,
+          provider: selectedProvider || row?.id,
           sessionId,
           // `subagent.list` is owner-checked against the socket that commissioned
           // the child. Only the active gateway can prove that here; a chat whose
@@ -2566,15 +3093,24 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
           // foreign roster (see docs/running-agents-footer.md).
           active: popoverOpen && scope.source === 'active',
           gateway,
-          providerRows: setup ? [] : matched?.providers,
-          onRequestClose: () => setPopoverOpen(false)
+          providerRows: setup ? [] : providerRows,
+          onSelectProvider: id => {
+            setInspection({ source: scope.sourceId, session: sessionId || '', active: provider, provider: id })
+            ui.update({ expandedProvider: id })
+          },
+          onRequestClose: () => {
+            setPopoverOpen(false)
+            setInspection({ source: '', session: '', active: '', provider: '' })
+          }
+            }, 'usage-popover')
+          ]
         })
       })
     ]
   })
 }
 
-function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, stale = false, provider, sessionId, active, gateway, providerRows, onRequestClose }) {
+function ChipUsagePopover({ ctx, model, scope, row, rows = [], setup = null, state, query, backendGone, stale = false, provider, sessionId, active, gateway, providerRows, onSelectProvider, onRequestClose, refreshSources = true, preferences = DEFAULT_UI_PREFERENCES }) {
   // Compact current-provider detail popover. Shows only the ACTIVE provider's
   // extra details (its windows, reset, balance), plus a way to open the full
   // page. Respects the same divergence/back-end state as the chip.
@@ -2585,7 +3121,7 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, s
     'aria-label': 'View all providers',
     onClick: () => {
       haptic('tap')
-      openOverview(ctx)
+      openOverview(ctx, provider)
       if (typeof onRequestClose === 'function') onRequestClose()
     },
     style: { width: '100%', maxWidth: '100%', justifyContent: 'center', textAlign: 'center' },
@@ -2594,6 +3130,19 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, s
       jsx('span', { children: 'View all providers' })
     ]
   })
+
+  const settingsEntry = jsx(SettingsEntry, {
+    onClick: () => {
+      openOverview(ctx, provider, true)
+      if (typeof onRequestClose === 'function') onRequestClose()
+    }
+  }, 'settings')
+  const picker = jsx(ProviderPicker, {
+    rows,
+    selectedId: provider || row?.id,
+    onSelect: onSelectProvider,
+    model
+  }, 'provider-picker')
 
   // Running children are a gateway fact, independent of whether this profile
   // exposes provider usage, so the footer is offered in every popover state
@@ -2613,6 +3162,7 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, s
       children: [
         jsx('div', { style: { display: 'flex', alignItems: 'center', gap: 8 }, children: [jsx(icons.AlertCircle, { 'aria-hidden': true, style: { width: 15, height: 15, color: 'var(--ui-text-tertiary)' } }, 'icon'), jsx('strong', { style: { ...textPrimary, fontSize: 12, fontWeight: 600 }, children: `Not enabled in ${scope.fetchProfile}` }, 'title')] }),
         jsx('span', { style: { ...textSecondary, fontSize: 11, lineHeight: 1.5 }, children: 'Enable or install this plugin in that profile to see usage. Hermes never edits profiles automatically.' }),
+        jsx('div', { style: { display: 'flex', justifyContent: 'flex-end' }, children: settingsEntry }, 'settings'),
         jsx('div', { style: { display: 'flex', justifyContent: 'center' }, children: viewAll }, 'view-all'),
         runningAgents
       ]
@@ -2624,7 +3174,11 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, s
     return jsxs('div', {
       style: { display: 'grid', gap: 12, padding: 16 },
       children: [
-        jsx('span', { style: { ...textSecondary, fontSize: 11, lineHeight: 1.5 }, children: waiting ? 'Checking which account this chat is using…' : query.isError ? 'Provider data could not be loaded.' : 'No usage is being reported for the current provider.' }),
+        setup
+          ? jsx(FocusSetupCard, { setup }, 'focused-setup')
+          : jsx('span', { style: { ...textSecondary, fontSize: 11, lineHeight: 1.5 }, children: waiting ? 'Checking which account this chat is using…' : query.isError ? 'Provider data could not be loaded.' : 'No usage is being reported for the current provider.' }, 'empty'),
+        picker,
+        jsx('div', { style: { display: 'flex', justifyContent: 'flex-end' }, children: settingsEntry }, 'settings'),
         jsx('div', { style: { display: 'flex', justifyContent: 'center' }, children: viewAll }, 'view-all'),
         runningAgents
       ]
@@ -2641,7 +3195,7 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, s
       'aria-label': 'Refresh provider usage',
       onClick: () => {
         haptic('tap')
-        requestSourcesRefresh = true
+        requestSourcesRefresh = refreshSources
         void query.refetch()
       },
       children: jsx(icons.RefreshCw, { 'aria-hidden': true })
@@ -2687,12 +3241,19 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, s
             ] }),
             jsx('span', { style: { ...textSecondary, fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: [model, scope.fetchProfile !== scope.activeProfile ? scope.fetchProfile : null].filter(Boolean).join(' · ') || scope.fetchProfile }, 'model')
           ] }, 'identity'),
-          refreshButton
+          jsxs('div', { style: { display: 'flex', alignItems: 'center', gap: 2, flex: '0 0 auto' }, children: [settingsEntry, refreshButton] }, 'actions')
         ]
       }),
       jsxs('div', {
         style: { display: 'grid', gap: 13, padding: '13px 14px 12px' },
         children: [
+          picker,
+          jsx(ProviderReadingSummary, {
+            row,
+            model,
+            compact: preferences.density === 'compact',
+            showBars: preferences.showBars
+          }, 'essential-readings'),
           row?.id === 'xai-oauth' && legacyPlanNote(row?.plan)
             ? jsx('span', { style: { ...textSecondary, fontSize: 10, lineHeight: 1.45 }, children: legacyPlanNote(row.plan) }, 'plan-lag')
             : null,
@@ -2739,6 +3300,7 @@ function ChipUsagePopover({ ctx, model, scope, row, state, query, backendGone, s
           hasRates || hasPeak
             ? jsx(RatesPanel, { row, compact: true, always: true }, 'rates')
             : null,
+          jsx(ProviderTrustDetails, { row, model, stale }, 'reading-trust'),
           jsx(StaleFiguresNote, { stale }, 'stale-figures'),
           jsxs('div', {
             style: { display: 'grid', gap: 8, borderTop: HAIRLINE, paddingTop: 11, marginTop: 1, justifyItems: 'stretch' },
@@ -3193,15 +3755,71 @@ function CatalogSection({ catalog }) {
   })
 }
 
-function SettingsSection({ ctx, onChanged }) {
-  const [open, setOpen] = useState(false)
+function SettingsGroup({ title, description, children, defaultOpen = false, onToggle = null }) {
+  const [open, setOpen] = useState(defaultOpen)
+  return jsxs('section', {
+    'aria-label': title,
+    style: { borderTop: HAIRLINE, padding: '10px 0' },
+    children: [
+      jsxs('button', {
+        type: 'button',
+        'aria-expanded': open,
+        onClick: () => {
+          const next = !open
+          setOpen(next)
+          if (typeof onToggle === 'function') onToggle(next)
+        },
+        style: { all: 'unset', boxSizing: 'border-box', cursor: 'pointer', display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+        children: [
+          jsxs('span', {
+            style: { display: 'grid', gap: 3 },
+            children: [
+              jsx('strong', { style: { ...textPrimary, fontSize: 11.5, fontWeight: 650 }, children: title }, 'title'),
+              description ? jsx('span', { style: { ...textSecondary, fontSize: 10, lineHeight: 1.45 }, children: description }, 'description') : null
+            ]
+          }, 'text'),
+          jsx(open ? icons.ChevronDown : icons.ChevronRight, { 'aria-hidden': true, style: { width: 13, height: 13, color: 'var(--ui-text-secondary)' } }, 'chevron')
+        ]
+      }, 'toggle'),
+      open ? jsx('div', { style: { display: 'grid', gap: 10, paddingTop: 10 }, children }, 'body') : null
+    ]
+  })
+}
+
+function PreferenceSwitch({ label, checked, onChange, disabled = false }) {
+  return jsx(Button, {
+    type: 'button',
+    variant: checked ? 'primary' : 'secondary',
+    size: 'micro',
+    role: 'switch',
+    'aria-checked': checked,
+    'aria-label': label,
+    disabled,
+    onClick: () => { haptic('tap'); onChange(!checked) },
+    children: checked ? 'On' : 'Off'
+  })
+}
+
+function SettingsSection({
+  ctx,
+  onChanged,
+  preferences = DEFAULT_UI_PREFERENCES,
+  onPreferenceChange = null,
+  open: controlledOpen,
+  dedicated = false,
+  allowProviderPreferences = true,
+  onClose = null
+}) {
+  const [internalOpen, setInternalOpen] = useState(false)
+  const open = typeof controlledOpen === 'boolean' ? controlledOpen : internalOpen
+  const [providerOpen, setProviderOpen] = useState(false)
   const [spec, setSpec] = useState([])
   const [values, setValues] = useState({})
   const [saving, setSaving] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (!open) return undefined
+    if (!open || !providerOpen || !allowProviderPreferences) return undefined
     let alive = true
     Promise.resolve(ctx.rest('/settings'))
       .then(payload => {
@@ -3212,7 +3830,7 @@ function SettingsSection({ ctx, onChanged }) {
       })
       .catch(reason => { if (alive) setError(String(reason?.message || reason || 'Settings unavailable')) })
     return () => { alive = false }
-  }, [ctx, open])
+  }, [ctx, open, providerOpen, allowProviderPreferences])
 
   const setValue = async (key, next) => {
     const previous = values[key]
@@ -3223,8 +3841,7 @@ function SettingsSection({ ctx, onChanged }) {
       const payload = await ctx.rest('/settings', { method: 'PUT', body: { settings: { [key]: next } } })
       if (payload?.ok === false) throw new Error((payload?.errors || ['Setting was refused']).join('; '))
       setValues(current => ({ ...current, ...(payload?.settings || {}) }))
-      // A setting can change how providers are read, so the numbers on screen are
-      // stale the moment it saves. Refresh instead of asking the user to.
+      // Only an explicit provider-preference save refreshes account readings.
       if (typeof onChanged === 'function') onChanged()
     } catch (reason) {
       setValues(current => ({ ...current, [key]: previous }))
@@ -3234,39 +3851,134 @@ function SettingsSection({ ctx, onChanged }) {
     }
   }
 
+  const preference = patch => {
+    if (typeof onPreferenceChange === 'function') onPreferenceChange(patch)
+  }
   const rows = spec.map(item => {
     const checked = values[item.key] === true
     return jsxs('div', {
-      style: { display: 'flex', gap: 14, alignItems: 'flex-start', padding: '11px 0', borderTop: HAIRLINE },
+      style: { display: 'flex', gap: 14, alignItems: 'flex-start', padding: '10px 0', borderTop: HAIRLINE },
       children: [
         jsxs('div', {
           style: { flex: 1, minWidth: 0 },
           children: [
-            jsx('div', { style: { ...textPrimary, fontSize: 12, fontWeight: 600 }, children: item.label || item.key }, 'label'),
+            jsx('div', { style: { ...textPrimary, fontSize: 11.5, fontWeight: 600 }, children: item.label || item.key }, 'label'),
             item.help ? jsx('p', { style: { ...textSecondary, margin: '3px 0 0', fontSize: 10.5, lineHeight: 1.5 }, children: item.help }, 'help') : null
           ]
         }, 'text'),
-        jsx(Button, {
-          type: 'button',
-          variant: checked ? 'primary' : 'secondary',
-          size: 'micro',
-          role: 'switch',
-          'aria-checked': checked,
-          'aria-label': item.label || item.key,
+        jsx(PreferenceSwitch, {
+          label: item.label || item.key,
+          checked,
           disabled: saving === item.key,
-          onClick: () => { haptic('tap'); void setValue(item.key, !checked) },
-          children: checked ? 'On' : 'Off'
+          onChange: next => { void setValue(item.key, next) }
         }, 'switch')
       ]
     }, item.key)
   })
+
+  const groups = jsxs('div', {
+    className: 'jg-provider-usage',
+    'data-settings-view': dedicated ? 'dedicated' : 'embedded',
+    children: [
+      jsx(ProviderUsageStyles, {}, 'tokens'),
+      jsx(SettingsGroup, {
+        title: 'Display',
+        description: 'Compact theme-aware rows and accessible measured bars.',
+        defaultOpen: true,
+        children: [
+          jsxs('label', {
+            style: { display: 'grid', gap: 5 },
+            children: [
+              jsx('span', { style: { ...textSecondary, fontSize: 10.5 }, children: 'Row density' }, 'label'),
+              jsxs('select', {
+                'aria-label': 'Provider row density',
+                value: preferences.density,
+                onChange: event => preference({ density: event.target.value }),
+                style: { width: '100%', padding: '6px 8px', border: HAIRLINE, borderRadius: 5, background: 'var(--ui-bg-editor)', color: 'var(--ui-text-primary)' },
+                children: [jsx('option', { value: 'compact', children: 'Compact' }, 'compact'), jsx('option', { value: 'comfortable', children: 'Comfortable' }, 'comfortable')]
+              }, 'select')
+            ]
+          }, 'density'),
+          jsxs('div', {
+            style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+            children: [
+              jsx('span', { style: { ...textSecondary, fontSize: 10.5 }, children: 'Show comparable bars when a real ratio exists' }, 'label'),
+              jsx(PreferenceSwitch, { label: 'Show comparable bars', checked: preferences.showBars, onChange: checked => preference({ showBars: checked }) }, 'switch')
+            ]
+          }, 'bars')
+        ]
+      }, 'display'),
+      jsx(SettingsGroup, {
+        title: 'Refresh/data',
+        description: 'No background telemetry. Automatic refresh can be off; manual refresh remains available.',
+        defaultOpen: true,
+        children: [
+          jsxs('label', {
+            style: { display: 'grid', gap: 5 },
+            children: [
+              jsx('span', { style: { ...textSecondary, fontSize: 10.5 }, children: 'Automatic account refresh' }, 'label'),
+              jsxs('select', {
+                'aria-label': 'Automatic account refresh',
+                value: String(preferences.refreshMs),
+                onChange: event => preference({ refreshMs: Number(event.target.value) }),
+                style: { width: '100%', padding: '6px 8px', border: HAIRLINE, borderRadius: 5, background: 'var(--ui-bg-editor)', color: 'var(--ui-text-primary)' },
+                children: [
+                  jsx('option', { value: '0', children: 'Off — manual only' }, 'off'),
+                  jsx('option', { value: '60000', children: 'Every minute' }, 'minute'),
+                  jsx('option', { value: '300000', children: 'Every 5 minutes' }, 'five-minutes')
+                ]
+              }, 'select')
+            ]
+          }, 'refresh'),
+          jsxs('div', {
+            style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+            children: [
+              jsx('span', { style: { ...textSecondary, fontSize: 10.5, lineHeight: 1.45 }, children: 'Manual refresh also re-checks published vendor source pages' }, 'label'),
+              jsx(PreferenceSwitch, { label: 'Refresh published source pages', checked: preferences.refreshSources, onChange: checked => preference({ refreshSources: checked }) }, 'switch')
+            ]
+          }, 'sources')
+        ]
+      }, 'refresh-data'),
+      jsx(SettingsGroup, {
+        title: 'Provider preferences',
+        description: 'Profile-scoped backend options. This group loads its settings only when expanded.',
+        onToggle: setProviderOpen,
+        children: !allowProviderPreferences
+          ? jsx('p', { style: { ...textSecondary, margin: 0, fontSize: 10.5 }, children: 'Provider preferences are available only for the active profile. No focused, remote, or ambiguous profile is read or written here.' })
+          : jsxs('div', {
+              children: [
+                error ? jsx('p', { style: { ...textSecondary, margin: '0 0 6px', fontSize: 10.5, color: 'var(--dt-destructive)' }, children: error }, 'error') : null,
+                rows.length ? rows : jsx('p', { style: { ...textSecondary, margin: 0, fontSize: 11 }, children: 'No settings yet.' }, 'empty')
+              ]
+            })
+      }, 'provider-preferences')
+    ]
+  })
+
+  if (dedicated) {
+    return jsxs('section', {
+      'aria-labelledby': 'provider-usage-settings-heading',
+      onKeyDown: event => {
+        if (event.key === 'Escape' && typeof onClose === 'function') {
+          event.preventDefault()
+          onClose()
+        }
+      },
+      style: { height: 'calc(100% - 58px)', overflowY: 'auto', overflowX: 'hidden', padding: '14px 18px 18px' },
+      children: [
+        jsx('h2', { id: 'provider-usage-settings-heading', style: { ...textPrimary, margin: '0 0 4px', fontSize: 13, fontWeight: 650 }, children: 'Provider Usage settings' }, 'heading'),
+        jsx('p', { style: { ...textSecondary, margin: '0 0 10px', fontSize: 10.5, lineHeight: 1.5 }, children: 'Display choices are local to this connection and profile. Account data is never stored in these preferences.' }, 'intro'),
+        groups
+      ]
+    })
+  }
 
   return jsxs('section', {
     style: { borderTop: HAIRLINE, padding: '12px 18px 18px' },
     children: [
       jsxs('button', {
         type: 'button',
-        onClick: () => { haptic('tap'); setOpen(current => !current) },
+        onClick: () => { haptic('tap'); setInternalOpen(current => !current) },
         'aria-expanded': open,
         style: { all: 'unset', boxSizing: 'border-box', cursor: 'pointer', display: 'flex', width: '100%', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
         children: [
@@ -3274,10 +3986,7 @@ function SettingsSection({ ctx, onChanged }) {
           jsx('span', { style: { ...textSecondary, fontSize: 11 }, children: open ? 'Hide' : 'Show' }, 'toggle')
         ]
       }, 'button'),
-      open ? jsxs('div', { style: { marginTop: 8 }, children: [
-        error ? jsx('p', { style: { ...textSecondary, margin: '0 0 6px', fontSize: 10.5, color: 'var(--dt-destructive)' }, children: error }, 'error') : null,
-        rows.length ? rows : jsx('p', { style: { ...textSecondary, margin: 0, fontSize: 11 }, children: 'No settings yet.' }, 'empty')
-      ] }, 'body') : null
+      open ? jsx('div', { style: { marginTop: 8 }, children: groups }, 'body') : null
     ]
   })
 }
@@ -3407,7 +4116,7 @@ function CoverageInventory({ payload }) {
   })
 }
 
-function ProviderUsagePage({ ctx, initialProvider = '' }) {
+function ProviderUsagePage({ ctx, initialProvider = '', initialSettingsOpen = false }) {
   const model = useValue(host.state.model)
   const sessionId = useValue(host.state.focusedSessionId)
   const activeProfile = useValue(host.state.profile)
@@ -3420,50 +4129,89 @@ function ProviderUsagePage({ ctx, initialProvider = '' }) {
 
   // Another machine only. Local profiles are read directly.
   if (scope.unreachable) {
-    return jsx(GatedUsagePage, { scope })
+    return jsx(GatedUsagePage, { scope, ctx })
   }
-  return jsx(ProviderUsagePageBody, { ctx, initialProvider, model, sessionId, gateway, scope })
+  return jsx(ProviderUsagePageBody, { ctx, initialProvider, initialSettingsOpen, model, sessionId, gateway, scope })
 }
 
-function GatedUsagePage({ scope }) {
+function GatedUsagePage({ scope, ctx }) {
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const settingsRef = useRef(null)
+  const ui = useUiPreferences(ctx, scope.sourceId)
+  const closeSettings = () => {
+    setSettingsOpen(false)
+    Promise.resolve().then(() => settingsRef.current?.focus())
+  }
   const header = jsxs('header', {
     style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '13px 18px', borderBottom: HAIRLINE },
     children: [
       jsxs('div', { style: { minWidth: 0, display: 'grid', gap: 2 }, children: [
-        jsx('h1', { style: { ...textPrimary, margin: 0, fontSize: 13, lineHeight: 1.35, fontWeight: 650 }, children: 'Provider usage' }),
-        jsx('span', { style: { ...textSecondary, fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `Scope ${scope.fetchProfile} · focused ${scope.focusProfile}` })
-      ] })
+        jsx('h1', { style: { ...textPrimary, margin: 0, fontSize: 13, lineHeight: 1.35, fontWeight: 650 }, children: 'Provider usage' }, 'title'),
+        jsx('span', { style: { ...textSecondary, fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: `Scope ${scope.fetchProfile} · focused ${scope.focusProfile}` }, 'subtitle')
+      ] }, 'title-block'),
+      jsx(SettingsEntry, { open: settingsOpen, buttonRef: settingsRef, onClick: () => setSettingsOpen(value => !value) }, 'settings')
     ]
   })
-  const body = jsxs('div', {
+  const gate = jsxs('div', {
     style: { height: 'calc(100% - 58px)', display: 'grid', placeItems: 'center', textAlign: 'center', gap: 12, padding: 24 },
     children: [
-      jsx(StatusDot, { tone: 'warn', style: { width: 12, height: 12 } }),
-      jsx('strong', { style: { ...textSecondary, fontSize: 13, fontWeight: 600 }, children: scope.ambiguous ? 'Account scope could not be identified' : `${scope.focusProfile} is on another connection` }),
+      jsx(StatusDot, { tone: 'warn', style: { width: 12, height: 12 } }, 'dot'),
+      jsx('strong', { style: { ...textSecondary, fontSize: 13, fontWeight: 600 }, children: scope.ambiguous ? 'Account scope could not be identified' : `${scope.focusProfile} is on another connection` }, 'title'),
       jsx('span', { style: { ...textSecondary, fontSize: 11, lineHeight: 1.5, maxWidth: 340 }, children: scope.ambiguous
         ? 'The focused chat did not resolve to one account. Provider usage is hidden rather than guessed.'
-        : 'This gateway can read provider accounts for profiles on this machine. It cannot read that connection.' })
+        : 'This gateway can read provider accounts for profiles on this machine. It cannot read that connection.' }, 'explanation')
     ]
   })
-  return jsxs('div', { style: { height: '100%', minWidth: 0, overflow: 'hidden', color: 'var(--ui-text-primary)', fontSize: 12 }, children: [header, body] })
+  const body = settingsOpen
+    ? jsx(SettingsSection, {
+        ctx,
+        dedicated: true,
+        open: true,
+        allowProviderPreferences: false,
+        preferences: ui.values,
+        onPreferenceChange: ui.update,
+        onClose: closeSettings
+      }, 'settings-view')
+    : gate
+  return jsxs('div', { className: 'jg-provider-usage', style: { height: '100%', minWidth: 0, overflow: 'hidden', color: 'var(--ui-text-primary)', fontSize: 12 }, children: [jsx(ProviderUsageStyles, {}, 'tokens'), header, body] })
 }
 
-function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway, scope }) {
+function ProviderUsagePageBody({ ctx, initialProvider, initialSettingsOpen = false, model, sessionId, gateway, scope }) {
   const ready = gatewayReady(gateway)
   const switching = useSwitchingOverride(scope.fetchProfile, ready)
   const provider = useActiveProvider(sessionId, initialProvider, scope.fetchProfile, scope.ownerConnection, scope.sourceId)
-  const query = useOverview(ctx, provider, model, scope.fetchProfile, gateway, scope.sourceId)
+  const ui = useUiPreferences(ctx, scope.sourceId)
+  const [settingsOpen, setSettingsOpen] = useState(initialSettingsOpen === true)
+  const settingsRef = useRef(null)
+  useEffect(() => {
+    // A chip-launched settings view is one-shot; a later direct navigation uses
+    // the ordinary overview rather than inheriting stale launch intent.
+    overviewLaunch = { provider: '', settings: false }
+  }, [])
+  const query = useOverview(ctx, provider, model, scope.fetchProfile, gateway, scope.sourceId, ui.values.refreshMs)
   const matched = accountMatches(query.data, scope.fetchProfile, scope.activeProfile) ? query.data : null
   const setup = focusSetup(matched)
   const rawRows = setup ? [] : (Array.isArray(matched?.providers) ? matched.providers : [])
   const rows = mergeOpenCodeRows(rawRows, provider)
-  const selected = activeRow({ ...matched, providers: rows }, provider)
+  const rememberedExpanded = normaliseProvider(ui.values.expandedProvider || initialProvider)
+  const expandedId = rows.some(row => row.id === rememberedExpanded) ? rememberedExpanded : provider
+  const selected = activeRow({ ...matched, providers: rows }, expandedId)
   const activeId = selected?.id || ''
   const available = rows.filter(row => rowHasFunding(row) && row.id !== activeId)
   const limited = rows.filter(row => !rowHasFunding(row) && row.id !== activeId)
+  const otherRows = rows.filter(row => row.id !== activeId)
   const hasRows = rows.length > 0
   const refetchError = Boolean(query.isError) && hasRows
   const backendNotEnabled = ready && Boolean(query.isError) && !hasRows && isBackendNotEnabled(query.error)
+  const closeSettings = () => {
+    setSettingsOpen(false)
+    Promise.resolve().then(() => settingsRef.current?.focus())
+  }
+  const expandProvider = id => {
+    // Inspection changes only scoped local UI state; the overview query key and
+    // in-flight request stay exactly the same.
+    ui.update({ expandedProvider: normaliseProvider(id) })
+  }
 
   const scopeSubtitle = [
     `Scope ${scope.fetchProfile}`,
@@ -3480,7 +4228,7 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
       'aria-label': 'Refresh provider usage',
       onClick: () => {
         haptic('tap')
-        requestSourcesRefresh = true
+        requestSourcesRefresh = ui.values.refreshSources
         void query.refetch()
       },
       children: jsx(icons.RefreshCw, { 'aria-hidden': true })
@@ -3498,7 +4246,11 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
           jsx('h1', { style: { ...textPrimary, margin: 0, fontSize: 13, lineHeight: 1.35, fontWeight: 650 }, children: 'Provider usage' }, 'title'),
           jsx('span', { style: { ...textSecondary, fontSize: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, children: scopeSubtitle }, 'subtitle')
         ]
-      }, 'title-block')
+      }, 'title-block'),
+      jsx('div', {
+        style: { marginLeft: 'auto', flex: '0 0 auto' },
+        children: jsx(SettingsEntry, { open: settingsOpen, buttonRef: settingsRef, onClick: () => setSettingsOpen(value => !value) })
+      }, 'settings')
     ]
   })
 
@@ -3522,7 +4274,18 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
     : null
 
   let body
-  if (setup) {
+  if (settingsOpen) {
+    body = jsx(SettingsSection, {
+      ctx,
+      dedicated: true,
+      open: true,
+      preferences: ui.values,
+      onPreferenceChange: ui.update,
+      onChanged: () => void query.refetch(),
+      allowProviderPreferences: scope.source === 'active',
+      onClose: closeSettings
+    }, 'settings-view')
+  } else if (setup) {
     body = jsx('div', {
       style: { height: 'calc(100% - 58px)', overflowY: 'auto', overflowX: 'hidden' },
       children: jsx(FocusSetupCard, { setup })
@@ -3564,7 +4327,15 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
         jsx(StaleFiguresNote, { stale: figuresAreStale({ switching, ready, refetchError, payload: matched, row: selected }), inset: true }, 'stale-figures'),
         jsx(CoverageInventory, { payload: matched }, 'coverage'),
         selected
-          ? jsx(ActiveProvider, { row: selected, model, ctx, profile: scope.fetchProfile }, 'active')
+          ? jsx(ActiveProvider, {
+              row: selected,
+              model,
+              ctx,
+              profile: scope.fetchProfile,
+              isActive: selected.id === provider,
+              preferences: ui.values,
+              stale: figuresAreStale({ switching, ready, refetchError, payload: matched, row: selected })
+            }, 'active')
           : null,
         jsxs('section', {
           'aria-labelledby': 'provider-usage-accounts-heading',
@@ -3574,13 +4345,24 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
               style: { display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10, paddingBottom: 6 },
               children: [
                 jsx('h2', { id: 'provider-usage-accounts-heading', style: { ...textPrimary, margin: 0, fontSize: 11, lineHeight: 1.4, fontWeight: 650, textTransform: 'uppercase', letterSpacing: '0.06em' }, children: 'Other providers' }, 'heading'),
-                jsx('span', { style: { ...textSecondary, fontSize: 10 }, children: `${available.length} reporting` }, 'count')
+                jsx('span', { style: { ...textSecondary, fontSize: 10 }, children: `${available.length} reporting · ${limited.length} unavailable` }, 'count')
               ]
             }, 'accounts-header'),
-            available.length > 0
-              ? jsx('div', { style: { display: 'grid', gap: 8 }, children: available.map(row => jsx(ProviderDisclosure, { row, ctx, profile: scope.fetchProfile }, row.id)) }, 'account-cards')
-              : jsx('div', { style: { ...textSecondary, fontSize: 11, padding: '10px 0' }, children: 'No other providers are reporting usage.' }, 'empty-accounts'),
-            jsx(LimitedProviders, { rows: limited }, 'limited'),
+            otherRows.length > 0
+              ? jsx('div', {
+                  style: { display: 'grid', gap: 8 },
+                  children: otherRows.map(row => jsx(ProviderDisclosure, {
+                    row,
+                    ctx,
+                    profile: scope.fetchProfile,
+                    model,
+                    expandedProvider: '',
+                    onExpand: expandProvider,
+                    preferences: ui.values,
+                    stale: figuresAreStale({ switching, ready, refetchError, payload: matched, row })
+                  }, row.id))
+                }, 'account-cards')
+              : jsx('div', { style: { ...textSecondary, fontSize: 11, padding: '10px 0' }, children: 'No other provider accounts are listed.' }, 'empty-accounts'),
             jsx('footer', {
               style: { ...textSecondary, fontSize: 9, lineHeight: 1.45, paddingTop: 14 },
               children: `Credentials stay in Hermes. This pane receives balances, percentages, plan names, and reset times only.`
@@ -3588,19 +4370,37 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
           ]
         }, 'accounts'),
         jsx(ConnectionCardsSection, { connections: matched?.connections, ctx }, 'connections'),
-        jsx(CatalogSection, { catalog: matched?.catalog }, 'catalog'),
-        jsx(SettingsSection, { ctx, onChanged: () => void query.refetch() }, 'settings')
+        jsx(CatalogSection, { catalog: matched?.catalog }, 'catalog')
       ]
     })
   }
 
   return jsxs('div', {
+    className: 'jg-provider-usage',
     style: { height: '100%', minWidth: 0, overflow: 'hidden', color: 'var(--ui-text-primary)', fontSize: 12 },
-    children: [header, body]
+    children: [jsx(ProviderUsageStyles, {}, 'tokens'), header, body]
   })
 }
 
 export { CatalogSection, SettingsSection, ConnectionCard, ConnectionCardsSection, DefinitionBadge, DefinitionPanel, LocalUsagePanel, OAuthSessionPanel, RunningAgentsFooter, RunningAgentsSection, activeSourceId, catalogSetupText, compactFundingSummary, compactProviderLabel, connectionSetupText, connectionStateMeta, coverageInventory, eventOwns, fundingState, googleUltraChipSummary, governingWindows, isBackendNotEnabled, mergeOpenCodeRows, normaliseProvider, normaliseRunningAgents, profileScope, providerFromPayload, providerScopeKey, providerUsageQueryKey, rememberProvider, rememberedProvider, rememberedSessionProvider, resolveUsageScope, runningAgentAccount, runningAgentGroups, runningAgentProvider, runningAgentTotal, runningAgentsQueryKey, sharedPoolUsage, shouldEnterProfileSwitch, shouldSettleProfileSwitch, statusFundingSummary }
+export {
+  ActivityPanel,
+  ChipUsagePopover,
+  DEFAULT_UI_PREFERENCES,
+  ProviderDisclosure,
+  ProviderPicker,
+  ProviderReadingSummary,
+  ProviderTrustDetails,
+  SettingsEntry,
+  measuredWindowRatio,
+  nextConstraint,
+  normaliseUiPreferences,
+  providerBadges,
+  providerReadings,
+  providerSourceLabel,
+  readingTrust,
+  scopedUiStorageKey
+}
 
 export default {
   id: 'jg-provider-usage',
@@ -3614,7 +4414,11 @@ export default {
       id: 'overview-page',
       area: ROUTES_AREA,
       data: { path: OVERVIEW_ROUTE },
-      render: () => jsx(ProviderUsagePage, { ctx })
+      render: () => jsx(ProviderUsagePage, {
+        ctx,
+        initialProvider: overviewLaunch.provider,
+        initialSettingsOpen: overviewLaunch.settings
+      })
     })
     ctx.register({
       id: 'nav',

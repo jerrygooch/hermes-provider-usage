@@ -104,6 +104,35 @@ class FocusedProfileGateTests(unittest.TestCase):
         self.assertEqual(data["providers"], [])
         self.assertNotIn("used_percent", json.dumps(data))
 
+    def test_enabled_plus_disabled_focused_profile_keeps_disabled_precedence(self):
+        """An enabled list entry never overrides an explicit disabled entry."""
+        from unittest import mock
+
+        both = Path(_HOME) / "enabled-and-disabled"
+        both.mkdir()
+        (both / "config.yaml").write_text(
+            "plugins:\n  enabled:\n    - jg-provider-usage\n  disabled:\n    - jg-provider-usage\n",
+            encoding="utf-8",
+        )
+        reads = []
+
+        import hermes_cli.web_server_profiles as profiles
+
+        real_resolve = profiles._resolve_profile_dir
+
+        def _resolve(name):
+            return both if name == "enabled-and-disabled" else real_resolve(name)
+
+        with mock.patch.object(profiles, "_resolve_profile_dir", _resolve), \
+             mock.patch.object(backend, "_core_usage", side_effect=lambda *args, **kwargs: reads.append(args)):
+            data = backend.overview({"profile": "enabled-and-disabled"})
+
+        self.assertEqual(reads, [])
+        self.assertEqual(data["setup"]["status"], "plugin_disabled")
+        self.assertEqual(data["providers"], [])
+        self.assertNotIn("local_usage", data)
+        self.assertNotIn("used_percent", json.dumps(data))
+
     def test_enabled_focused_profile_uses_its_own_quota_not_the_socket(self):
         """An enabled bot is read under that home. A snapshot that only the
         socket home would produce must not be labeled as the focused bot."""

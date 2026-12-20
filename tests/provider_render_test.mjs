@@ -269,6 +269,7 @@ queryResult = { data: null, isLoading: false, isError: true, isFetching: false, 
 const pageMissingBackend = renderPage()
 check('#7 missing backend surfaces explicit not-enabled copy', pageMissingBackend, 'enabled or installed in default')
 check('#7 missing backend says Hermes never edits profiles', pageMissingBackend, 'Hermes never edits profiles automatically')
+check('#7 missing backend header retains Settings entry', pageMissingBackend, 'Open Provider Usage settings')
 
 // Declarative definition row + available-to-connect catalog.
 const definitionRow = {
@@ -886,6 +887,9 @@ queryResult = {
     providers: [
       { id: 'openai-codex', label: 'Codex limits', available: true, plan: 'ChatGPT Pro 20x', limits: [{ id: 'default', label: 'Codex', windows: [{ label: '5-hour', remaining_percent: 62 }] }], balances: [] }
     ],
+    // Malformed/stale payloads must not smuggle local activity through the
+    // setup-only boundary, even when the account rows are also present.
+    local_usage: { source: 'local_state_db', windows: [{ id: 'monthly', requests: 999, total_tokens: 999000 }] },
     setup: {
       profile: 'group-ceo',
       status: 'plugin_disabled',
@@ -906,8 +910,12 @@ check('focused setup page names the disabled profile', setupPage, 'Provider Usag
 check('focused setup page gives the Settings action', setupPage, 'Enable jg-provider-usage under Settings')
 check('focused setup page tells the operator how to verify', setupPage, 'never show another profile')
 nocheck('focused setup page hides the socket account meter', setupPage, '62%')
+nocheck('focused setup page hides injected local activity', setupPage, '999000')
+nocheck('focused setup page has no local usage panel', setupPage, 'Local Hermes usage')
+check('focused setup header retains visible Settings entry', setupPage, 'Open Provider Usage settings')
 check('focused setup chip names the profile', setupChip, 'group-ceo')
 nocheck('focused setup chip hides the socket account meter', setupChip, '62%')
+nocheck('focused setup chip hides injected local activity', setupChip, '999000')
 
 if (failures > 0) {
   throw new Error(`${failures} render assertion(s) failed`)
