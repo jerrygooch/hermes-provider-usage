@@ -358,6 +358,30 @@ function accountMatches(data, fetchProfile, activeProfile) {
   return profileScope(fetchProfile) === profileScope(activeProfile)
 }
 
+function focusSetup(data) {
+  const setup = data?.setup
+  if (!setup || typeof setup !== 'object' || Array.isArray(setup)) return null
+  const status = String(setup.status || '').trim()
+  const profile = String(setup.profile || '').trim()
+  const summary = String(setup.summary || '').trim()
+  const action = String(setup.action || '').trim()
+  const verify = String(setup.verify || '').trim()
+  if (!status || !profile || !summary || !action || !verify) return null
+  return { status, profile, summary, action, verify }
+}
+
+function FocusSetupCard({ setup }) {
+  return jsxs('section', {
+    'aria-label': 'Focused profile setup',
+    style: { margin: '12px 18px', display: 'grid', gap: 8, padding: 12, border: HAIRLINE, borderRadius: 10 },
+    children: [
+      jsx('strong', { style: { ...textPrimary, fontSize: 12, fontWeight: 650 }, children: setup.summary }),
+      jsx('span', { style: { ...textSecondary, fontSize: 11, lineHeight: 1.5 }, children: setup.action }),
+      jsx('span', { style: { ...textSecondary, fontSize: 11, lineHeight: 1.5 }, children: setup.verify })
+    ]
+  })
+}
+
 function mergeOpenCodeRows(rows, activeProvider = '') {
   const openCodeRows = rows.filter(row => row?.id === 'opencode-go' || row?.id === 'opencode-zen')
   if (openCodeRows.length <= 1) return rows
@@ -2463,7 +2487,8 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
   const provider = useActiveProvider(sessionId, '', scope.fetchProfile, scope.ownerConnection, scope.sourceId)
   const query = useOverview(ctx, provider, model, scope.fetchProfile, gateway, scope.sourceId)
   const matched = accountMatches(query.data, scope.fetchProfile, scope.activeProfile) ? query.data : null
-  const row = activeRow(matched, provider)
+  const setup = focusSetup(matched)
+  const row = setup ? null : activeRow(matched, provider)
   const state = fundingState(row, model)
   const switching = useSwitchingOverride(scope.fetchProfile, ready)
   const backendGone = ready && Boolean(query.isError) && !row && isBackendNotEnabled(query.error)
@@ -2473,10 +2498,11 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
   // "unavailable" hides which side is wrong, so name the provider and what shipped.
   const rowIds = matched ? (matched.providers || []).map(item => item?.id).filter(Boolean) : []
   const missingRow = Boolean(matched) && Boolean(provider) && !row
-  const label = row ? compactProviderLabel(row) : missingRow ? compactProviderLabel({ id: provider }) : 'Usage'
+  const label = setup ? 'Setup' : row ? compactProviderLabel(row) : missingRow ? compactProviderLabel({ id: provider }) : 'Usage'
 
   let summary = 'unavailable'
-  if (switching) summary = 'switching'
+  if (setup) summary = 'setup required'
+  else if (switching) summary = 'switching'
   else if (backendGone) summary = 'plugin not enabled'
   else if (!provider && sessionId) summary = 'checking'
   else if (row) summary = statusFundingSummary(row, model)
@@ -2485,7 +2511,9 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
   else if (ready) summary = 'unavailable'
   if (refetchError) summary = `${summary} · not refreshed`
 
-  const description = missingRow
+  const description = setup
+    ? `${setup.summary} ${setup.action} ${setup.verify}`
+    : missingRow
     ? `${provider} is not in this response (it reports: ${rowIds.join(', ') || 'no providers'}). Open Provider usage for the full list.`
     : chipDescription(row, model, matched, switching, ready, refetchError, scope, backendGone)
 
@@ -2538,7 +2566,7 @@ function ActiveUsageChipBody({ ctx, model, sessionId, gateway, scope }) {
           // foreign roster (see docs/running-agents-footer.md).
           active: popoverOpen && scope.source === 'active',
           gateway,
-          providerRows: matched?.providers,
+          providerRows: setup ? [] : matched?.providers,
           onRequestClose: () => setPopoverOpen(false)
         })
       })
@@ -3426,7 +3454,8 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
   const provider = useActiveProvider(sessionId, initialProvider, scope.fetchProfile, scope.ownerConnection, scope.sourceId)
   const query = useOverview(ctx, provider, model, scope.fetchProfile, gateway, scope.sourceId)
   const matched = accountMatches(query.data, scope.fetchProfile, scope.activeProfile) ? query.data : null
-  const rawRows = Array.isArray(matched?.providers) ? matched.providers : []
+  const setup = focusSetup(matched)
+  const rawRows = setup ? [] : (Array.isArray(matched?.providers) ? matched.providers : [])
   const rows = mergeOpenCodeRows(rawRows, provider)
   const selected = activeRow({ ...matched, providers: rows }, provider)
   const activeId = selected?.id || ''
@@ -3493,7 +3522,12 @@ function ProviderUsagePageBody({ ctx, initialProvider, model, sessionId, gateway
     : null
 
   let body
-  if (switching && !hasRows) {
+  if (setup) {
+    body = jsx('div', {
+      style: { height: 'calc(100% - 58px)', overflowY: 'auto', overflowX: 'hidden' },
+      children: jsx(FocusSetupCard, { setup })
+    })
+  } else if (switching && !hasRows) {
     body = jsx('div', { style: { height: 'calc(100% - 58px)', display: 'grid', placeItems: 'center' }, children: jsx(Loader, { type: 'lemniscate-bloom', label: `Switching to ${scope.fetchProfile}`, style: { width: 58 } }) })
   } else if (!switching && !ready && !hasRows) {
     body = jsxs('div', {

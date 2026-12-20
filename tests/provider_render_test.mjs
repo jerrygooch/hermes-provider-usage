@@ -869,6 +869,46 @@ check('google ultra popover renders OAuth connection panel', ultraChip, 'OAuth c
 check('google ultra popover renders Local Hermes usage panel', ultraChip, 'Local Hermes usage')
 nocheck('google ultra popover suppresses generic empty text', ultraChip, 'No usage windows or balance are reported for this provider.')
 
+// Focused bot that has not enabled the plugin. The payload may still be
+// shaped like an account response; those figures must not render. The card
+// has to name the focused profile, the corrective action, and how to verify.
+world.profile = 'default'
+world.connectionId = 'local'
+world.focusedOwner = { connectionId: 'local', profile: 'group-ceo' }
+world.focusedProfile = 'group-ceo'
+world.gateway = 'open'
+seedProvider('group-ceo', 'openai-codex')
+queryResult = {
+  data: {
+    account_profile: 'group-ceo',
+    fetched_at: '2026-09-07T12:00:00Z',
+    active: { provider: 'openai-codex', model: 'gpt-test' },
+    providers: [
+      { id: 'openai-codex', label: 'Codex limits', available: true, plan: 'ChatGPT Pro 20x', limits: [{ id: 'default', label: 'Codex', windows: [{ label: '5-hour', remaining_percent: 62 }] }], balances: [] }
+    ],
+    setup: {
+      profile: 'group-ceo',
+      status: 'plugin_disabled',
+      summary: 'Provider Usage is not enabled for group-ceo.',
+      action: 'Enable jg-provider-usage under Settings → Plugins while group-ceo is selected. This plugin will not edit that profile.',
+      verify: 'Open group-ceo again. This page should name group-ceo and never show another profile\'s percentages.'
+    }
+  },
+  isLoading: false,
+  isError: false,
+  isFetching: false,
+  error: null,
+  refetch: () => {}
+}
+const setupPage = renderPage()
+const setupChip = renderChip()
+check('focused setup page names the disabled profile', setupPage, 'Provider Usage is not enabled for group-ceo.')
+check('focused setup page gives the Settings action', setupPage, 'Enable jg-provider-usage under Settings')
+check('focused setup page tells the operator how to verify', setupPage, 'never show another profile')
+nocheck('focused setup page hides the socket account meter', setupPage, '62%')
+check('focused setup chip names the profile', setupChip, 'group-ceo')
+nocheck('focused setup chip hides the socket account meter', setupChip, '62%')
+
 if (failures > 0) {
   throw new Error(`${failures} render assertion(s) failed`)
 }

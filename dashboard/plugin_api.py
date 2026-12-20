@@ -6285,17 +6285,107 @@ def reset_readback(request: Request, payload: Optional[dict[str, Any]] = Body(de
     ).readback()
 
 
+def _guided_setup(profile: str, status: str) -> dict[str, Any]:
+    """Fail closed for a focused profile this socket must not read.
+
+    The active profile's account rows stay out of the payload. The Desktop
+    renders ``setup`` instead of a quota meter.
+    """
+    name = str(profile or "").strip() or "this profile"
+    if status == "missing_profile":
+        summary = f"No Hermes profile named {name} exists on this machine."
+        action = (
+            "Create that bot in Hermes, then enable Provider Usage (jg-provider-usage) "
+            "under Settings → Plugins for that profile. This plugin will not create the "
+            "profile or edit its files."
+        )
+    elif status == "plugin_disabled":
+        summary = f"Provider Usage is not enabled for {name}."
+        action = (
+            f"Enable jg-provider-usage under Settings → Plugins while {name} is selected. "
+            "This plugin will not edit that profile or turn the plugin on for you."
+        )
+    else:
+        summary = f"Provider Usage cannot read {name}."
+        action = (
+            "Check that profile's name and that Provider Usage is enabled for it under "
+            "Settings → Plugins. This plugin will not edit the profile."
+        )
+    return {
+        "version": 1,
+        "definitions_version": 1,
+        "fetched_at": _now(),
+        "account_profile": name,
+        "active": {"provider": "", "model": ""},
+        "default_provider": "",
+        "providers": [],
+        "connections": [],
+        "catalog": {"definitions": []},
+        "official_coverage": {"ok": False, "reason": "focused profile is not readable", "probed": False},
+        "setup": {
+            "profile": name,
+            "status": status,
+            "summary": summary,
+            "action": action,
+            "verify": (
+                f"Open {name} again. This page should name {name} and show that profile's own "
+                "quota, an explicit unavailable row, or this setup card — never another profile's percentages."
+            ),
+        },
+    }
+
+
+def _focused_plugin_selected() -> bool:
+    """Whether the profile now in scope has this plugin enabled and not disabled.
+
+    Reads only the profile's plugin selection. A missing or unreadable config
+    selects nothing, so a focused profile cannot fall through to the socket's
+    accounts.
+    """
+    try:
+        from hermes_cli.config import load_config
+        config = load_config() or {}
+    except Exception:
+        return False
+    plugins = config.get("plugins") if isinstance(config, dict) else None
+    plugins = plugins if isinstance(plugins, dict) else {}
+    identity = frozenset({"jg-provider-usage"})
+    try:
+        from hermes_cli.plugin_identity import plugin_listed
+    except Exception:
+        plugin_listed = None
+    if plugin_listed is not None:
+        if plugin_listed(identity, plugins.get("disabled")):
+            return False
+        return bool(plugin_listed(identity, plugins.get("enabled")))
+    disabled = plugins.get("disabled")
+    enabled = plugins.get("enabled")
+    if isinstance(disabled, (list, tuple, set, frozenset)) and "jg-provider-usage" in disabled:
+        return False
+    return isinstance(enabled, (list, tuple, set, frozenset)) and "jg-provider-usage" in enabled
+
+
 @router.post("/overview")
 def overview(payload: Optional[dict[str, Any]] = Body(default=None)) -> dict[str, Any]:
     body = payload if isinstance(payload, dict) else {}
     profile = _clean_profile(body.get("profile"))
     # The desktop socket is whichever profile is active. Named bots on this
     # machine still have their own credentials — read those, don't make the
-    # user switch profiles to see them.
+    # user switch profiles to see them. A name that does not exist must not
+    # surface as a bare 404: Desktop already uses 404 for "plugin not mounted
+    # on the active socket" and would tell the operator to fix the wrong profile.
+    from fastapi import HTTPException
     from hermes_cli.web_server_profiles import _config_profile_scope
 
-    with _config_profile_scope(profile):
-        return _overview_scoped(body, profile)
+    try:
+        with _config_profile_scope(profile):
+            if profile and not _focused_plugin_selected():
+                return _guided_setup(profile, "plugin_disabled")
+            return _overview_scoped(body, profile)
+    except HTTPException as exc:
+        if profile and exc.status_code == 404:
+            return _guided_setup(profile, "missing_profile")
+        raise
 
 
 def _fetch_inventory_provider(
