@@ -24,6 +24,8 @@ The UI package in this directory is verified as a **browser component harness** 
 
 ## Install (stock build)
 
+**RELEASE PREP — DRAFT.** Install, upgrade, and rollback notes for 0.15.0 are in [install-upgrade-rollback.md](install-upgrade-rollback.md). This tree reports version **0.15.0**. This guide still describes the stock install of the released plugin on `main` (**0.12.0**) until the draft is merged. The earlier runtime candidate pin is `b1205d10212abaa0917d93ae5d8bd328280efd6e`.
+
 Requirements:
 
 - a **stock Hermes Desktop** on Hermes 0.23.1 or newer (no patched or unmerged core build);
@@ -44,6 +46,10 @@ The unified package ships both the Desktop half and the profile backend; Hermes 
 The backend is **per profile**. Run the install once for each profile that should expose usage; it does not enable or modify another profile. Recycle that profile's gateway after install. In Desktop, enable **Provider Usage** under **Settings → Plugins** if it is opt-in. A profile without the backend returns `/overview` 404 and both the page and chip say that the plugin is not enabled or installed in that profile. Hermes never auto-edits or auto-installs a profile, and no core patch or manual core edit is needed.
 
 If the bar is visible but the chip is not, the status bar itself may be hidden. Use **Ctrl+Shift+S** (⌘+Shift+S on macOS), **right-click → View → Toggle status bar**, or the command palette's **Toggle status bar**. The chip lives in that shared strip, so every status readout disappears with it, not just this plugin.
+
+## Upgrade and rollback (stock build)
+
+**RELEASE PREP — DRAFT.** Provider Usage 0.15.0 is prepared on this branch and is not yet released on `main`. Upgrade a released catalogue install with `hermes plugins update jg-provider-usage` after a reviewed pin moves. A `--ref` pin is refused by that command; move it with `--force --ref`. Review the earlier runtime candidate by pinning `b1205d10212abaa0917d93ae5d8bd328280efd6e` in a throwaway profile. Roll a profile back to released 0.12.0 by reinstalling `main` commit `6a67dc32406627381b92a645ebd4529dff2dce8a` with `--force --ref`. Recycle that profile's gateway afterwards. Full notes: [install-upgrade-rollback.md](install-upgrade-rollback.md).
 
 ## Use
 

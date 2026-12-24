@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.15.0 — named-chat route harness, install notes, and survey record
+
+Prepares Provider Usage **0.15.0** from the 0.15 proposal, docs, and tests lanes. Desktop usage meters, balances, and reset behavior stay the same as released **0.12.0**. Version fields move from `0.12.0` to `0.15.0`.
+
+- **Version bump**: `package.json`, `package-lock.json`, `plugin.yaml`, `dashboard/manifest.json`, and `_PLUGIN_VERSION` in `dashboard/plugin_api.py` all report `0.15.0`. Diagnostics, the user-agent string, and the reporter URL follow `_PLUGIN_VERSION`.
+- **Named-chat route harness**: `harness/named-chat-route.mjs` mounts the real `desktop/plugin.js` and checks that a named chat keeps its own `session.info` route, that switching named chats does not inherit the previous chat's provider, and that opening usage navigates to `/jg-provider-usage` without rewriting that path with a chat provider. Run with `node --experimental-vm-modules harness/named-chat-route.mjs`. Hermes does not load this harness as plugin runtime.
+- **Install, upgrade, and rollback notes**: `docs/install-upgrade-rollback.md`, plus README and hackathon-guide pointers, document the released 0.12.0 pin, candidate review installs, `hermes plugins update` refusing to move a `--ref` pin, and rollback to `main` commit `6a67dc32406627381b92a645ebd4529dff2dce8a`.
+- **Migration note**: `MIGRATION.md` records that 0.14.2 is not a version in this repository, and gives the live-tested steps to pin 0.15.0 from the versions that do exist.
+- **Cloud survey**: `CLOUD-SURVEY.md` records what this repository contains, which documented gates this cloud checkout can finish, and which gallery scenes are missing or stale.
+- **Labeled plugin.js comment**: the top of `desktop/plugin.js` carries `PROPOSAL — NOT A RECOVERED ORIGINAL`. That comment is a harness-diff marker. It is not a recovered original, commit `3766b7c` is not in this repository, and runtime behavior is unchanged.
+
 ## 0.12.0 — Google AI Ultra OAuth status and local 5h / 7d / 30d Hermes usage
 
 Recognizes Google AI Ultra OAuth (`google-ai-ultra` and its aliases) instead of showing it as an unknown custom provider.
