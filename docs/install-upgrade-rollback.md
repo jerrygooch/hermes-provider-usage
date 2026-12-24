@@ -112,6 +112,8 @@ hermes plugins install jerrygooch/hermes-provider-usage --force --ref b1205d1021
 
 That move is a candidate review install. It is not an upgrade to a released 0.15.0.
 
+To move a review profile onto this 0.15.0 tree, pin `7ce834c8afa076069590bffe3138df5a8abb8612` with `--force --ref`. The requested source version 0.14.2 is not a release in this repository; start from the version that is actually installed. Full steps: [../MIGRATION.md](../MIGRATION.md).
+
 ## Rollback
 
 **RELEASE PREP — DRAFT**
