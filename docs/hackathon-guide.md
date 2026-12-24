@@ -24,6 +24,8 @@ The UI package in this directory is verified as a **browser component harness** 
 
 ## Install (stock build)
 
+**PROPOSAL — NOT A RELEASED VERSION.** Install, upgrade, and rollback notes for a 0.15 proposal are in [install-upgrade-rollback.md](install-upgrade-rollback.md). Provider Usage **0.15 is not released**. This guide still describes the stock install of the released plugin.
+
 Requirements:
 
 - a **stock Hermes Desktop** on Hermes 0.23.1 or newer (no patched or unmerged core build);
@@ -44,6 +46,10 @@ The unified package ships both the Desktop half and the profile backend; Hermes 
 The backend is **per profile**. Run the install once for each profile that should expose usage; it does not enable or modify another profile. Recycle that profile's gateway after install. In Desktop, enable **Provider Usage** under **Settings → Plugins** if it is opt-in. A profile without the backend returns `/overview` 404 and both the page and chip say that the plugin is not enabled or installed in that profile. Hermes never auto-edits or auto-installs a profile, and no core patch or manual core edit is needed.
 
 If the bar is visible but the chip is not, the status bar itself may be hidden. Use **Ctrl+Shift+S** (⌘+Shift+S on macOS), **right-click → View → Toggle status bar**, or the command palette's **Toggle status bar**. The chip lives in that shared strip, so every status readout disappears with it, not just this plugin.
+
+## Upgrade and rollback (stock build)
+
+**PROPOSAL — NOT A RELEASED VERSION.** There is no released Provider Usage 0.15. Upgrade a released catalogue install with `hermes plugins update jg-provider-usage`. Roll a profile back to released 0.12.0 by reinstalling `main` commit `6a67dc32406627381b92a645ebd4529dff2dce8a` with `--force --ref`. Recycle that profile's gateway afterwards. Full notes: [install-upgrade-rollback.md](install-upgrade-rollback.md).
 
 ## Use
 

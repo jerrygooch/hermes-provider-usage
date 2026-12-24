@@ -131,6 +131,8 @@ Approval is a **local consent boundary, not a sandbox**. Code running as the sam
 
 ## Install
 
+**PROPOSAL — NOT A RELEASED VERSION.** A 0.15 install, upgrade, and rollback path is documented in [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md). Provider Usage **0.15 is not released**. The released plugin on `main` remains **0.12.0**.
+
 Requirements: **stock Hermes Desktop 0.23.1 or newer**, a local Hermes gateway, and a current Desktop build. No core patch, private worktree, or unmerged core commit is required.
 
 ```bash
@@ -156,6 +158,28 @@ Recycle that profile's gateway after install. Do **not** copy files into Hermes 
 **Per profile.** The Python backend loads only in the profile where `jg-provider-usage` is enabled. Run the install once for each profile that should expose usage; installing in one profile does not enable or modify another. The plugin never auto-enables or auto-installs into a profile. A profile without the backend returns `/overview` 404, and both the page and chip say **"Provider usage isn't enabled or installed in &lt;profile&gt;."**
 
 Optional host helpers — exact account identity inventory, provider credential summary, banked-reset details, or the xAI broker — are detected at runtime. Their absence changes one row or one value to **Unavailable**; it does not disable the plugin.
+
+## Upgrade
+
+**PROPOSAL — NOT A RELEASED VERSION.** There is no released 0.15 to upgrade to. Keep daily profiles on released **0.12.0** until a real release and catalogue pin exist.
+
+After a reviewed catalogue pin moves, upgrade with:
+
+```bash
+hermes plugins update jg-provider-usage
+```
+
+A `--ref` pin stays pinned; move it only with `hermes plugins install jerrygooch/hermes-provider-usage --force --ref <40-character-commit-sha>`. Recycle that profile's gateway after the upgrade. Full notes, including the labeled 0.15 proposal review path: [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md).
+
+## Rollback
+
+**PROPOSAL — NOT A RELEASED VERSION.** Hermes has no dedicated rollback command. Return a profile to released **0.12.0** by reinstalling the released `main` commit:
+
+```bash
+hermes plugins install jerrygooch/hermes-provider-usage --force --ref 6a67dc32406627381b92a645ebd4529dff2dce8a
+```
+
+To start clean, `hermes plugins remove jg-provider-usage` and install that same pin again. Recycle the profile gateway after rollback. Repeat per profile. Details: [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md).
 
 ## Profile scoping and focus divergence
 
