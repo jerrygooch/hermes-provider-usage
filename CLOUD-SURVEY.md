@@ -46,7 +46,7 @@ Pillow is absent, so `harness/export-previews.py` and `harness/hackathon-simple-
 
 Committed gallery media is present. All 12 hackathon screenshots match the hashes, byte sizes, and pixel dimensions in `assets/hackathon/manifest.json`. `demo-full.mp4` is 86.000 s, 1280×720, H.264 + AAC, and matches the manifest hash. `demo.mp4` is 5.880 s, 1280×720, silent.
 
-**Bottom line:** the plugin sources needed to install into Hermes are in the tree. This checkout cannot finish the documented `npm run check` / `validate.sh` gate, cannot import the backend without Hermes-host packages, and cannot rebuild the component harness.
+The plugin sources needed to install into Hermes are in the tree. This checkout cannot finish the documented `npm run check` / `validate.sh` gate, cannot import the backend without Hermes-host packages, and cannot rebuild the component harness.
 
 ## Missing files
 
