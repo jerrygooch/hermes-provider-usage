@@ -131,7 +131,7 @@ Approval is a **local consent boundary, not a sandbox**. Code running as the sam
 
 ## Install
 
-**PROPOSAL — NOT A RELEASED VERSION.** Install, upgrade, and rollback notes for the 0.15 candidate are in [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md). Provider Usage **0.15 is not released**. The released plugin on `main` remains **0.12.0**. The runtime candidate pin is `b1205d10212abaa0917d93ae5d8bd328280efd6e` on `cloud-agent/015-proposal`; that tree still reports version `0.12.0`.
+**RELEASE PREP — DRAFT.** Install, upgrade, and rollback notes for 0.15.0 are in [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md). This tree reports version **0.15.0**. The released plugin on `main` remains **0.12.0** until this draft is merged. The earlier runtime candidate pin is `b1205d10212abaa0917d93ae5d8bd328280efd6e` on `cloud-agent/015-proposal`; that candidate tree still reports version `0.12.0`.
 
 Requirements: **stock Hermes Desktop 0.23.1 or newer**, a local Hermes gateway, and a current Desktop build. No core patch, private worktree, or unmerged core commit is required.
 
@@ -161,7 +161,7 @@ Optional host helpers — exact account identity inventory, provider credential 
 
 ## Upgrade
 
-**PROPOSAL — NOT A RELEASED VERSION.** There is no released 0.15 to upgrade to. Keep daily profiles on released **0.12.0** until a real release and catalogue pin exist.
+**RELEASE PREP — DRAFT.** Keep daily profiles on released **0.12.0** until this 0.15.0 draft is merged and a catalogue pin exists.
 
 After a reviewed catalogue pin moves, upgrade with:
 
@@ -173,7 +173,7 @@ A `--ref` pin is refused by `hermes plugins update`; move it only with `hermes p
 
 ## Rollback
 
-**PROPOSAL — NOT A RELEASED VERSION.** Hermes has no dedicated rollback command. Return a profile from the 0.15 candidate to released **0.12.0** by reinstalling the released `main` commit:
+**RELEASE PREP — DRAFT.** Hermes has no dedicated rollback command. Return a profile from this 0.15.0 tree to released **0.12.0** by reinstalling the released `main` commit:
 
 ```bash
 hermes plugins install jerrygooch/hermes-provider-usage --force --ref 6a67dc32406627381b92a645ebd4529dff2dce8a
