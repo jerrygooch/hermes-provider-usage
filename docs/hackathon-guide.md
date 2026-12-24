@@ -24,7 +24,7 @@ The UI package in this directory is verified as a **browser component harness** 
 
 ## Install (stock build)
 
-**PROPOSAL — NOT A RELEASED VERSION.** Install, upgrade, and rollback notes for a 0.15 proposal are in [install-upgrade-rollback.md](install-upgrade-rollback.md). Provider Usage **0.15 is not released**. This guide still describes the stock install of the released plugin.
+**PROPOSAL — NOT A RELEASED VERSION.** Install, upgrade, and rollback notes for the 0.15 candidate are in [install-upgrade-rollback.md](install-upgrade-rollback.md). Provider Usage **0.15 is not released**. This guide still describes the stock install of the released plugin. The runtime candidate pin is `b1205d10212abaa0917d93ae5d8bd328280efd6e`.
 
 Requirements:
 
@@ -49,7 +49,7 @@ If the bar is visible but the chip is not, the status bar itself may be hidden. 
 
 ## Upgrade and rollback (stock build)
 
-**PROPOSAL — NOT A RELEASED VERSION.** There is no released Provider Usage 0.15. Upgrade a released catalogue install with `hermes plugins update jg-provider-usage`. Roll a profile back to released 0.12.0 by reinstalling `main` commit `6a67dc32406627381b92a645ebd4529dff2dce8a` with `--force --ref`. Recycle that profile's gateway afterwards. Full notes: [install-upgrade-rollback.md](install-upgrade-rollback.md).
+**PROPOSAL — NOT A RELEASED VERSION.** There is no released Provider Usage 0.15. Upgrade a released catalogue install with `hermes plugins update jg-provider-usage`. A `--ref` pin is refused by that command; move it with `--force --ref`. Review the runtime candidate by pinning `b1205d10212abaa0917d93ae5d8bd328280efd6e` in a throwaway profile. Roll a profile back to released 0.12.0 by reinstalling `main` commit `6a67dc32406627381b92a645ebd4529dff2dce8a` with `--force --ref`. Recycle that profile's gateway afterwards. Full notes: [install-upgrade-rollback.md](install-upgrade-rollback.md).
 
 ## Use
 

@@ -131,7 +131,7 @@ Approval is a **local consent boundary, not a sandbox**. Code running as the sam
 
 ## Install
 
-**PROPOSAL — NOT A RELEASED VERSION.** A 0.15 install, upgrade, and rollback path is documented in [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md). Provider Usage **0.15 is not released**. The released plugin on `main` remains **0.12.0**.
+**PROPOSAL — NOT A RELEASED VERSION.** Install, upgrade, and rollback notes for the 0.15 candidate are in [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md). Provider Usage **0.15 is not released**. The released plugin on `main` remains **0.12.0**. The runtime candidate pin is `b1205d10212abaa0917d93ae5d8bd328280efd6e` on `cloud-agent/015-proposal`; that tree still reports version `0.12.0`.
 
 Requirements: **stock Hermes Desktop 0.23.1 or newer**, a local Hermes gateway, and a current Desktop build. No core patch, private worktree, or unmerged core commit is required.
 
@@ -169,11 +169,11 @@ After a reviewed catalogue pin moves, upgrade with:
 hermes plugins update jg-provider-usage
 ```
 
-A `--ref` pin stays pinned; move it only with `hermes plugins install jerrygooch/hermes-provider-usage --force --ref <40-character-commit-sha>`. Recycle that profile's gateway after the upgrade. Full notes, including the labeled 0.15 proposal review path: [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md).
+A `--ref` pin is refused by `hermes plugins update`; move it only with `hermes plugins install jerrygooch/hermes-provider-usage --force --ref <40-character-commit-sha>`. To review the 0.15 runtime candidate in a throwaway profile, pin `b1205d10212abaa0917d93ae5d8bd328280efd6e`. Recycle that profile's gateway after the upgrade. Full notes: [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md).
 
 ## Rollback
 
-**PROPOSAL — NOT A RELEASED VERSION.** Hermes has no dedicated rollback command. Return a profile to released **0.12.0** by reinstalling the released `main` commit:
+**PROPOSAL — NOT A RELEASED VERSION.** Hermes has no dedicated rollback command. Return a profile from the 0.15 candidate to released **0.12.0** by reinstalling the released `main` commit:
 
 ```bash
 hermes plugins install jerrygooch/hermes-provider-usage --force --ref 6a67dc32406627381b92a645ebd4529dff2dce8a
