@@ -169,7 +169,7 @@ After a reviewed catalogue pin moves, upgrade with:
 hermes plugins update jg-provider-usage
 ```
 
-A `--ref` pin is refused by `hermes plugins update`; move it only with `hermes plugins install jerrygooch/hermes-provider-usage --force --ref <40-character-commit-sha>`. To review the 0.15 runtime candidate in a throwaway profile, pin `b1205d10212abaa0917d93ae5d8bd328280efd6e`. Recycle that profile's gateway after the upgrade. Full notes: [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md).
+A `--ref` pin is refused by `hermes plugins update`; move it only with `hermes plugins install jerrygooch/hermes-provider-usage --force --ref <40-character-commit-sha>`. To review the 0.15 runtime candidate in a throwaway profile, pin `b1205d10212abaa0917d93ae5d8bd328280efd6e`. Recycle that profile's gateway after the upgrade. Full notes: [docs/install-upgrade-rollback.md](docs/install-upgrade-rollback.md). Migration steps onto the 0.15.0 pin: [MIGRATION.md](MIGRATION.md).
 
 ## Rollback
 
